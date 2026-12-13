@@ -801,9 +801,14 @@ fn the_selected_tab_stays_in_view_when_titles_first_overflow_the_strip() {
         ws.settings.interface.tabs_fill_available_space = fill;
         ws.settings.interface.tab_numbers = numbers;
         let mut rt = polled_runtime_at(ws, (width, 480.));
+        rt.check_live_only(false);
         frames(&mut rt, 60);
         let note = format!("{width} fill {fill} numbers {numbers}");
         assert!(in_view(&rt, "tab:extra-2"), "{note}");
+        // At 900 pt the arrows come and go until Rune stops answering (#374): it must stop.
+        let commits = rt.stats.commits;
+        frames(&mut rt, 60);
+        assert_eq!(rt.stats.commits, commits, "{note}: the strip comes to rest");
         let arrows = has(&rt, "previous-tabs");
         for index in 0..3 {
             rename(&mut rt, index, &format!("Building example project {index}"));
@@ -916,5 +921,69 @@ fn the_selected_tab_follows_a_status_that_widens_a_tab_and_narrows_the_strip() {
     );
     assert!(rect(&rt, "tab-word:split")[2] > word, "the word grew");
     assert!(rect(&rt, "tabs")[2] < strip, "the strip narrowed");
+    assert!(in_view(&rt, key));
+}
+
+/// Tab `index` with a pane of its own, so its program's status is its alone.
+fn own_block(ws: &mut Workspace, index: usize, block: &str) {
+    let view = ws.hosts[0].model.views.get_mut("s").unwrap();
+    let tab = serde_json::to_string(&view.windows[index]).unwrap();
+    view.windows[index] = serde_json::from_str(&tab.replace("block:a", block)).unwrap();
+}
+
+/// A hand scroll left the selected tab cut off at the strip's edge. A status that then moves
+/// it and widens the strip a little must not read the old place as in view in the new strip.
+#[test]
+fn a_status_moves_nothing_when_a_hand_scroll_left_the_selected_tab_clipped() {
+    use rex_rune::connection::activity::{BlockedKind::Permission, ProgramState::Blocked};
+    let (mut ws, _host) = tabbed_workspace("single");
+    numbered(&mut ws, "extra-7");
+    own_block(&mut ws, 2, "block:x");
+    let mut rt = polled_runtime_at(ws, (1035., 480.));
+    frames(&mut rt, 60);
+    status(&mut rt, "block:b", Blocked, Some(Permission));
+    rt.update(|s, _| {
+        let view = s.hosts[0].model.views.get_mut("s").unwrap();
+        view.active_window_id = Some("extra-4".into());
+    });
+    frames(&mut rt, 60);
+    click(&mut rt, "previous-tabs");
+    frames(&mut rt, 60);
+    let chip = |rt: &Runtime<Workspace>| rt.state.activity_chip().map(|s| s.label());
+    let (tab, strip) = (element(&rt, "tab:extra-4"), rect(&rt, "tabs")[2]);
+    assert_eq!(chip(&rt).as_deref(), Some("1 needs you"));
+    assert!(
+        tab.visible[2] > 0. && tab.visible[2] < tab.rect[2] - 1.,
+        "cut off before"
+    );
+    let offset = rt.state.tab_strip.pos.get()[0];
+    status(&mut rt, "block:x", Blocked, Some(Permission));
+    assert_eq!(chip(&rt).as_deref(), Some("2 need you"));
+    assert!(rect(&rt, "tabs")[2] > strip + 1., "the strip widened");
+    assert!(
+        rect(&rt, "tab:extra-4")[0] > tab.rect[0] + 1.,
+        "the tab moved"
+    );
+    assert_eq!(rt.state.tab_strip.pos.get()[0], offset);
+}
+
+/// The other way round from Error to Blocked: a shorter word moves the selected tab left
+/// while a shorter chip widens the strip, from too narrow for the tab to wide enough.
+#[test]
+fn the_selected_tab_follows_a_status_that_narrows_a_tab_and_widens_the_strip() {
+    use rex_rune::connection::activity::{BlockedKind::Permission, ProgramState};
+    let (mut ws, _host) = tabbed_workspace("single");
+    numbered(&mut ws, "extra-4");
+    let view = ws.hosts[0].model.views.get_mut("s").unwrap();
+    view.windows[6].label = Some("The selected tab has a long title of its own here".into());
+    let mut rt = polled_runtime_at(ws, (740., 480.));
+    frames(&mut rt, 60);
+    let key = "tab:extra-4";
+    status(&mut rt, "block:b", ProgramState::Blocked, Some(Permission));
+    let (tab, strip) = (element(&rt, key), rect(&rt, "tabs")[2]);
+    assert!(tab.rect[2] > strip, "wider than the strip");
+    assert!(in_view(&rt, key), "as much of it as fits");
+    status(&mut rt, "block:b", ProgramState::Error, None);
+    assert!(rect(&rt, "tabs")[2] >= tab.rect[2], "it fits now");
     assert!(in_view(&rt, key));
 }

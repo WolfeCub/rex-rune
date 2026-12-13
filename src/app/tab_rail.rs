@@ -362,20 +362,20 @@ fn append_tabs(s: &Workspace, cx: SlotCtx<'_>, mut names: El) -> (El, f32, f32) 
 #[derive(Clone, Debug)]
 pub struct Followed {
     key: String,
-    /// Its edges in the strip's content.
+    /// Its edges in the strip's content, and how far the strip was scrolled then.
     edges: [f32; 2],
-    /// How wide the viewport was then, and how far the strip was scrolled.
-    room: f32,
     offset: f32,
 }
 
 /// Keep a visible selection in view when a title or status changes the layout: reveal it
 /// when it moved in the strip's content, was in view where it stood and is clipped now.
 /// Both places are judged at the current scroll offset, so paging away still works. Where
-/// it stood is judged in the viewport as wide as it was then, if that was wider: one change
-/// can both move the tab and narrow the strip (a status word that also widens the Activity
-/// chip). A strip that only changes width over a tab that keeps its place is not answered
-/// here: `poll` and `reveal_slot_tabs` reveal after a resize or a bar change.
+/// it stood is judged in the viewport as wide as it was before this change, which can both
+/// move the tab and resize the strip (a status word that also changes the Activity chip).
+/// The widths are the scroller's own (`TabStrip::told`): the one `on_layout` stores can be
+/// out of date once Rune stops answering layout feedback. A strip that only changes width
+/// over a tab that keeps its place is not answered here: `poll` and `reveal_slot_tabs`
+/// reveal after a resize or a bar change.
 /// The place is remembered with the element it belongs to: two elements that both read as
 /// selected in one strip (a pin and its tab, over a stale cached view) would otherwise take
 /// each other's edges for their own and scroll the strip back and forth without end.
@@ -384,7 +384,10 @@ pub(super) fn follow_selected(tab: El, slot: Option<SlotId>, key: String) -> El 
         let Some(rail) = rail_mut(s, slot) else {
             return;
         };
-        let (offset, room) = (rail.pos.get()[0], rail.viewport[2]);
+        // The scroller told this frame's width after the one before it; with no word from it
+        // since the last report here, the width has not changed.
+        let (offset, [before, room]) = (rail.pos.get()[0], rail.told.get());
+        rail.told.set([room; 2]);
         let left = x - rail.viewport[0] + offset;
         let edges = [left, left + width];
         // A narrow strip can show only part of a wide tab.
@@ -394,18 +397,13 @@ pub(super) fn follow_selected(tab: El, slot: Option<SlotId>, key: String) -> El 
         let was = match &mut rail.followed {
             Some(last) if last.key == key => {
                 let moved = (0..2).any(|edge| (last.edges[edge] - edges[edge]).abs() > 0.5);
-                let was = moved && visible(last.edges, last.room.max(room));
-                (last.edges, last.room, last.offset) = (edges, room, offset);
+                let was = moved && visible(last.edges, before);
+                (last.edges, last.offset) = (edges, offset);
                 was
             }
             other => {
                 let key = key.clone();
-                *other = Some(Followed {
-                    key,
-                    edges,
-                    room,
-                    offset,
-                });
+                *other = Some(Followed { key, edges, offset });
                 false
             }
         };
@@ -448,12 +446,13 @@ impl TabStrip {
     }
 
     pub fn scroller(&self, strip: El, overflow: bool) -> El {
-        let (fade, pos) = (self.fade.clone(), self.pos.clone());
+        let (fade, pos, told) = (self.fade.clone(), self.pos.clone(), self.told.clone());
         strip
             .scroll_x()
             .scroll_edge_fade(if overflow { 12. } else { 0. })
             .on_scroll_offset(move |p: ScrollPos| {
                 pos.set([p.offset[0], p.max[0]]);
+                told.set([told.get()[1], p.viewport[0]]);
                 fade[0].set(if p.offset[0] > 0.5 { 1. } else { 0.35 });
                 fade[1].set(if p.offset[0] < p.max[0] - 0.5 {
                     1.

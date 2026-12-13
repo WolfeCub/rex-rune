@@ -293,6 +293,9 @@ pub struct TabStrip {
     pub followed: Option<super::tab_rail::Followed>,
     pub content: f32,
     pub pos: rune::Live<[f32; 2]>,
+    /// The viewport's width as the scroller reported it the time before last and last;
+    /// `tab_rail::follow_selected` levels the two once it has read them.
+    pub told: rune::Live<[f32; 2]>,
     pub fade: [rune::Live<f32>; 2],
 }
 
@@ -304,6 +307,7 @@ impl Default for TabStrip {
             followed: None,
             content: 0.,
             pos: rune::Live::new([0.; 2]),
+            told: rune::Live::new([0.; 2]),
             fade: [rune::Live::new(0.35), rune::Live::new(1.)],
         }
     }

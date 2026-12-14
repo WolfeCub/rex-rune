@@ -172,6 +172,8 @@ pub enum Group {
     Host,
     /// Actions the host's Rex server offers, not this client.
     Server,
+    /// Actions of this computer's Rex config, for a session on another host (#379).
+    Home,
     View,
     App,
 }
@@ -184,6 +186,7 @@ impl Group {
             Group::Pane => "Pane",
             Group::Host => "Host",
             Group::Server => "Server actions",
+            Group::Home => "This computer",
             Group::View => "View",
             Group::App => "App",
         }
@@ -199,6 +202,9 @@ pub enum Run {
     CloseApp,
     /// A named action of the host on screen, run there for the session and pane on screen.
     ServerAction(String),
+    /// A named action of this computer's Rex config, run on this computer's server for the
+    /// session and pane on screen, which are on another host.
+    HomeAction(String),
 }
 
 impl Run {
@@ -228,6 +234,7 @@ impl Run {
                     },
                 );
             }
+            Run::HomeAction(name) => s.run_home_action(name, None, "palette"),
         }
     }
 }
@@ -1501,6 +1508,52 @@ impl Workspace {
             .collect()
     }
 
+    /// The actions of this computer's Rex config that need no arguments, while it is layered
+    /// over the host on screen: run on this computer's server for the session there. One
+    /// that a command above already offers by the same title is left out.
+    fn home_commands(&self, local: &[Command]) -> Vec<Command> {
+        let Some(home) = self.keymap_for(self.active).scope.home else {
+            return Vec::new();
+        };
+        let in_session = self.model().selected.is_some();
+        home.iter()
+            .filter(|action| action.kind.as_deref() == Some("lua"))
+            .filter_map(|action| {
+                let label = action.title.clone().filter(|t| !t.trim().is_empty())?;
+                if needs_arguments(action.args.as_ref())
+                    || local
+                        .iter()
+                        .any(|command| plain(&command.entry.label) == plain(&label))
+                {
+                    return None;
+                }
+                let mut command = Command::new(
+                    format!("local:{}", action.name),
+                    Group::Home,
+                    label,
+                    Intent::Command(Run::HomeAction(action.name.clone())),
+                )
+                .enabled(in_session);
+                command.entry.keys = self.shortcut_chords(&action.name, &Value::Null);
+                command.entry.detail = keycaps::spell(&command.entry.keys);
+                command.keywords = Cow::Owned(
+                    [
+                        Some(&action.name),
+                        action.category.as_ref(),
+                        action.keywords.as_ref(),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .map(|words| fuzzy::fold(words))
+                    .chain(["this computer local".to_owned()])
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                );
+                Some(command)
+            })
+            .collect()
+    }
+
     /// Every command for the workspace as it is now, group by group, with each row's
     /// keyboard hint from the effective keymap.
     pub fn commands(&self) -> Vec<Command> {
@@ -1518,7 +1571,15 @@ impl Workspace {
                 command.entry.keys.clear();
             }
         }
-        let server = self.server_commands(&commands);
+        // This computer's actions are listed over the host's own of the same title.
+        let home = self.home_commands(&commands);
+        let mut server = self.server_commands(&commands);
+        server.retain(|row| {
+            !home
+                .iter()
+                .any(|mine| plain(&mine.entry.label) == plain(&row.entry.label))
+        });
+        server.extend(home);
         commands.splice(after_host..after_host, server);
         commands
     }
@@ -1538,7 +1599,7 @@ impl Workspace {
                 .and_then(|p| p.target.as_ref().map(|t| t.name.clone()))
                 .or_else(|| self.focused_block().map(|b| self.pane_name(&b))),
             Group::Host | Group::Server => Some(self.settings.hosts[self.active].label.clone()),
-            Group::View | Group::App => None,
+            Group::Home | Group::View | Group::App => None,
         };
         match subject.filter(|s| !s.is_empty()) {
             Some(subject) => (format!("{} · {subject}", group.title()), Some(subject)),

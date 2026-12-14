@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check that this computer's Rex shortcuts and modes apply to a session on another host (#379).
+"""Check that this computer's Rex shortcuts, modes and actions apply to a session on another host (#379).
 
 Starts two disposable Rex servers (by default from /usr/bin/rex) under a fresh folder in
 TMPDIR, each with its own HOME, XDG folders, state folder and config:
@@ -12,7 +12,10 @@ The built client (REX_BIN, default target/release/rex-rune) runs on a private Xv
 private workspace.json naming both, showing a session that exists on devbox only. Real keys
 are sent with xdotool and every result is read back from the servers:
 
-  1. devbox has no config file: laptop's prefix sequence and exclusive mode work there;
+  1. devbox has no config file: laptop's prefix sequence and exclusive mode work there,
+     and laptop's custom actions run for devbox's session, by key and from Commands, with
+     their calls made on devbox (a split, rex.exec.session, and a refused method that
+     fails in Lua with a clear error);
   2. devbox gets a config: its binding on a free key runs devbox's own action, a key both
      bind does what laptop's config says, and the built-in defaults still work;
   3. laptop is stopped: devbox keeps its own keys, the client stays up and starts nothing;
@@ -48,6 +51,33 @@ rex.bind("ctrl+g", "client.tab.new")
 rex.bind("ctrl+shift+m", "client.mode.enter", {name="laptop"})
 rex.mode("laptop", {exclusive=true})
 rex.bind("laptop/n", "client.tab.new")
+
+local function label(ctx, text)
+  rex.call("session.set_label", {session_id=ctx.session_id, label=text})
+end
+local function words(err)
+  if type(err) == "table" then return tostring(err.message or err.code) end
+  return tostring(err)
+end
+rex.action{name="home_split", title="Home split", run=function(ctx)
+  local _, err = rex.call("session.new_split", {session_id=ctx.session_id,
+    anchor_id=ctx.block_id, direction="horizontal", side="after", focus=true,
+    layout={block={flavor="com.superlogical.terminal.shell"}}})
+  if err then error(words(err)) end
+  label(ctx, "split-for-" .. tostring(ctx.server))
+end}
+rex.action{name="home_exec", title="Home exec", run=function(ctx)
+  local r, err = rex.exec.session({"echo", "relayed"}, {block=ctx.block_id, timeout=6})
+  label(ctx, "exec-" .. ((r and r.ok and r.output) or ("failed " .. words(err))))
+end}
+rex.action{name="home_refused", title="Home refused", run=function(ctx)
+  local _, err = rex.call("hosts.remove", {host_id="nothing"})
+  local clear = err ~= nil and string.find(words(err), "does not make hosts.remove", 1, true)
+  label(ctx, clear and "refused-clearly" or ("refused-unclear " .. words(err)))
+end}
+rex.bind("ctrl+alt+s", "home_split")
+rex.bind("ctrl+alt+x", "home_exec")
+rex.bind("ctrl+alt+r", "home_refused")
 """
 
 DEVBOX = r"""
@@ -273,6 +303,34 @@ def run(rex, binary, parent, out):
         assert "xecho" not in text(), "an exclusive mode let an unbound key through"
         ok("laptop's exclusive mode takes unbound keys and Escape leaves it")
         desk.capture(window, "1-no-host-config")
+
+        # 1b. laptop's custom actions run for devbox's session, their calls made on devbox.
+        before = panes()
+        desk.key("ctrl+alt+s")
+        wait(lambda: panes() == before + 1, "laptop's action did not split devbox's pane")
+        wait(lambda: view().get("label") == "split-for-devbox",
+             f"the action did not see devbox as its server: {view().get('label')}")
+        ok("laptop's custom action splits a pane in devbox's session")
+        desk.key("ctrl+alt+x")
+        wait(lambda: view().get("label") == "exec-relayed",
+             f"rex.exec.session did not run on devbox: {view().get('label')}", 20)
+        ok("rex.exec.session in laptop's action runs on devbox through the relay")
+        desk.key("ctrl+alt+r")
+        wait(lambda: view().get("label", "").startswith("refused-"),
+             "the refused action did not finish")
+        assert view().get("label") == "refused-clearly", view().get("label")
+        ok("a refused method fails in Lua with a clear error")
+        before = panes()
+        desk.key("ctrl+shift+p")
+        time.sleep(0.8)
+        desk.type("Home split")
+        time.sleep(0.5)
+        desk.key("Return")
+        wait(lambda: panes() == before + 1, "Commands did not run laptop's action")
+        ok("Commands runs laptop's action for devbox's session")
+        assert laptop.sessions() == [], "a session was created on laptop"
+        ok("laptop's actions created no session on laptop")
+        desk.capture(window, "1b-home-actions")
 
         # 2. devbox gets a config of its own.
         devbox.config.write_text(DEVBOX)

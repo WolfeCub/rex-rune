@@ -1,7 +1,7 @@
 //! Settings → Terminal → Advanced font settings: the line height, the character spacing,
 //! whether ordinary text slants, the weight of bold text, which of bold and italic are drawn,
-//! and the ordered fallback fonts; and the Font weight row of the Terminal page. All of it applies to every terminal
-//! as it changes, with a preview above the controls.
+//! and the ordered fallback fonts; and the Font weight row of the Terminal page. All of it
+//! applies to every terminal as it changes, with a preview above the controls.
 use super::{
     panel::Intent,
     settings_kit::{

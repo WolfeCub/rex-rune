@@ -125,7 +125,8 @@ pub const TEST_FAMILIES: &[(&str, bool)] = &[
 ];
 
 /// The weights the headless tests give the families of [`TEST_FAMILIES`]: one with Regular
-/// and Bold only, one with a single face, and a variable font's hundreds.
+/// and Bold only, one with a single face, one with static faces between the hundreds, and
+/// a variable font's hundreds. A family not named here has Regular and Bold.
 #[cfg(test)]
 pub const TEST_WEIGHTS: &[(&str, &[u16])] = &[
     ("JetBrainsMono Nerd Font", &[400, 700]),

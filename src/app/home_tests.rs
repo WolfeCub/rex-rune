@@ -1719,6 +1719,11 @@ fn what_this_computers_action_returns_runs_on_the_hosts_session_under_the_usual_
 /// Layered keymaps where devbox and this computer both define `shared`, under different
 /// titles, each bound to its own key.
 fn both_define_shared() -> Rig {
+    both_define(true)
+}
+
+/// [`both_define_shared`], with this computer's `shared` bound to Ctrl E or to no key.
+fn both_define(home_key: bool) -> Rig {
     let mut rig = rig();
     let shared = |title: &str| {
         InspectResponseAction::new("shared")
@@ -1732,7 +1737,9 @@ fn both_define_shared() -> Rig {
         vec![shared("Shared on devbox")],
         Vec::new(),
     );
-    let mine = vec![from(Binding::new(["ctrl+e"], "shared"), "init.lua:1")];
+    let mine: Vec<_> = (home_key.then(|| from(Binding::new(["ctrl+e"], "shared"), "init.lua:1")))
+        .into_iter()
+        .collect();
     let home = reply(
         &rig.ws,
         "laptop",
@@ -1968,17 +1975,18 @@ fn a_recorded_key_always_changes_the_action_the_person_chose() {
     assert_eq!(runs_after(&rig.ws, &before, "ctrl+j"), "this computer");
     assert_eq!(runs_after(&rig.ws, &before, "ctrl+e"), "nothing");
 
-    // The same from an unbound recorder on this computer's row.
-    let mut rig = both_define_shared();
+    // The same when this computer's action has no key of its own: Commands opens its
+    // recorder over nothing, never over devbox's Ctrl J.
+    let mut rig = both_define(false);
     let before = base(&rig.ws);
-    rig.ws.record_shortcut(&row.id(), None, &mut tx);
+    assert_eq!(runs_after(&rig.ws, &before, "ctrl+j"), "devbox");
+    ctrl_enter(&mut rig.ws, "local:shared");
     assert_eq!(replaced(&rig.ws), Some(None));
     assert_eq!(
         type_and_save(&mut rig.ws, "ctrl+j"),
         "Ctrl J runs devbox's action of the same name. Saving makes it run this computer's."
     );
     assert_eq!(runs_after(&rig.ws, &before, "ctrl+j"), "this computer");
-    assert_eq!(runs_after(&rig.ws, &before, "ctrl+e"), "this computer");
 
     // Settings' own key on this computer's row is replaced as before.
     let mut rig = both_define_shared();

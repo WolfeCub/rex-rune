@@ -862,7 +862,10 @@ impl Stalling {
     async fn stall(&self) {
         let (stalled, confirmed) = tokio::sync::oneshot::channel();
         self.stall.send(stalled).unwrap();
-        confirmed.await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), confirmed)
+            .await
+            .expect("the fake host confirms the stall")
+            .unwrap();
     }
 
     /// Wait until the client has sent nothing for `quiet`, so a stall cuts off no request

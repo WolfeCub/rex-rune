@@ -20,6 +20,8 @@ mod command_tests;
 mod compatibility_tests;
 #[path = "copy_mode_tests.rs"]
 mod copy_mode_tests;
+#[path = "cursor_blink_tests.rs"]
+mod cursor_blink_tests;
 #[path = "directory_tests.rs"]
 mod directory_tests;
 #[path = "hot_path_bench_tests.rs"]
@@ -40,6 +42,8 @@ mod floating_tests;
 mod focus_history_tests;
 #[path = "font_settings_tests.rs"]
 mod font_settings_tests;
+#[path = "font_weight_tests.rs"]
+mod font_weight_tests;
 #[path = "header_fading_tests.rs"]
 mod header_fading_tests;
 #[path = "home_tests.rs"]
@@ -2345,7 +2349,7 @@ fn forms_focus_their_first_field_and_settings_start_on_its_section_list() {
         super::panel::SettingsSection::Terminal
     );
     let font = rt.state.settings.font_size;
-    // Back joins the tab order once the section visit has created history; Font style
+    // Back joins the tab order once the section visit has created history; Font weight
     // is the additional stop between the family picker and size controls.
     for _ in 0..6 {
         press(&mut rt, Key::Tab);

@@ -1013,17 +1013,23 @@ impl LayoutDrop {
 }
 
 /// Marks a human close as undoable in the form the negotiated revision reads, held for
-/// `secs` (or [`DEFAULT_UNDO_CLOSE_SECS`]) where the revision lets the client say.
+/// `secs` (or [`DEFAULT_UNDO_CLOSE_SECS`]) where the revision lets the client say. Zero
+/// seconds is the Undo Close time limit turned Off: neither field is sent on any revision, so the server
+/// ends the programs at once.
 fn mark_close_undoable(revision: u32, secs: Option<u32>, payload: &mut Value) {
     let Some(object) = payload.as_object_mut() else {
         return;
     };
     object.remove("undoable");
     object.remove("undoable_for_secs");
+    let secs = secs.unwrap_or(DEFAULT_UNDO_CLOSE_SECS);
+    if secs == 0 {
+        return;
+    }
     if revision >= UNDO_CLOSE_SECS_MIN_API_REVISION {
         object.insert(
             "undoable_for_secs".into(),
-            json!(secs.unwrap_or(DEFAULT_UNDO_CLOSE_SECS)),
+            json!(secs.min(MAX_UNDO_CLOSE_SECS)),
         );
     } else if revision >= UNDO_CLOSE_MIN_API_REVISION {
         object.insert("undoable".into(), json!(true));
@@ -1094,7 +1100,8 @@ pub enum HostCommand {
         /// Session closes without a prompt are only valid on the captured connection.
         epoch: Option<u64>,
         /// How long an API 33+ server holds the close for Undo close; None is
-        /// [`DEFAULT_UNDO_CLOSE_SECS`]. Earlier servers choose for themselves.
+        /// [`DEFAULT_UNDO_CLOSE_SECS`], and 0 asks for no hold on any revision. API 20 to 32
+        /// servers hold any other close for their own minute.
         undo_for_secs: Option<u32>,
     },
     /// Read all blocks of an apparently empty session once, including detached blocks.

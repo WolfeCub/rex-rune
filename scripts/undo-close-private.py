@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Verify the production undo-close worker on disposable API 21, API 13 and API 37 servers.
+"""Verify the production undo-close worker on disposable API 21, 13, 37 and 41 servers.
 
 Build `cargo build --locked --no-default-features --example undo_close_probe`.
 Pass that executable and the exact Rex server executables: an API 21 server, optionally an
-API 13 server, and with --api37 an API 37 server, where closes carry `undoable_for_secs`.
+API 13 server, and with --api37 or --api41 a server where closes carry `undoable_for_secs`.
 No default Rex, HOME, socket, or interactive desktop is used.
 """
 import argparse
@@ -62,8 +62,9 @@ if __name__ == "__main__":
     parser.add_argument("api21", type=Path)
     parser.add_argument("api13", type=Path, nargs="?")
     parser.add_argument("--api37", type=Path)
+    parser.add_argument("--api41", type=Path)
     args = parser.parse_args()
-    servers = [(args.api21, 21), (args.api13, 13), (args.api37, 37)]
+    servers = [(args.api21, 21), (args.api13, 13), (args.api37, 37), (args.api41, 41)]
     servers = [(path, revision) for path, revision in servers if path is not None]
     resolved = [(path.resolve(strict=True), revision) for path, revision in servers]
     if Path("/usr/bin/rex") in [path.absolute() for path, _ in servers] + [p for p, _ in resolved]:

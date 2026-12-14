@@ -162,10 +162,10 @@ pub struct Workspace {
     /// What the window system said of the window when the view last ran: whether it is
     /// maximized, and whether it can minimize and maximize.
     pub window_state: std::cell::Cell<super::window_controls::WindowState>,
-    /// The closes each host may still hold for this client, as far as this client knows:
-    /// how many it asked to be held and has not undone, and until when the longest lasts.
-    /// It keeps Undo close offered while the Undo Close time limit is Off.
-    pub(super) undo_until: HashMap<HostId, (u32, std::time::Instant)>,
+    /// Until when each host may still hold a close this client sent: the latest deadline of
+    /// any close sent with a hold. It keeps Undo close offered while the Undo Close time
+    /// limit is Off, and only time changes it.
+    pub(super) undo_until: HashMap<HostId, std::time::Instant>,
     /// Whether the desktop shows what is behind a rounded window's corners
     /// (`platform::chrome::composited`), as last asked. Only Rounded window corners reads it.
     pub window_composited: bool,
@@ -843,15 +843,6 @@ impl Workspace {
     pub fn sync(&mut self, index: usize, tx: &mut Tx) {
         let activity_selection = self.activity_selection();
         let id = self.hosts[index].id;
-        // What Rex answered each Undo close: a restored close is one fewer held, and an
-        // empty history means nothing is.
-        let host = &self.hosts[index].connection.model;
-        for restored in std::mem::take(&mut host.lock().expect("host model").undo_outcomes) {
-            match self.undo_until.get_mut(&id) {
-                Some((count, _)) if restored && *count > 1 => *count -= 1,
-                _ => drop(self.undo_until.remove(&id)),
-            }
-        }
         let old_session = self.hosts[index].model.selected.clone();
         let (
             mut model,
@@ -2670,9 +2661,9 @@ impl Workspace {
         };
         if held > 0 {
             let until = std::time::Instant::now() + std::time::Duration::from_secs(held.into());
-            let id = self.hosts[host].id;
-            let (count, known) = self.undo_until.entry(id).or_insert((0, until));
-            (*count, *known) = (*count + 1, (*known).max(until));
+            // A new hold never shortens an earlier, longer one.
+            let known = self.undo_until.entry(self.hosts[host].id).or_insert(until);
+            *known = (*known).max(until);
         }
         self.send(
             host,

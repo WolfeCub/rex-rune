@@ -454,12 +454,12 @@ impl Workspace {
             && !self
                 .undo_until
                 .get(&self.hosts[self.active].id)
-                .is_some_and(|(_, until)| *until > std::time::Instant::now())
+                .is_some_and(|until| *until > std::time::Instant::now())
         {
-            // Nothing this client closed can still be held: no offer of an undo that cannot
-            // happen. A close sent before the limit was turned off, or one that skipped its
-            // question for an idle shell, keeps the command until it is undone, Rex says
-            // there is nothing to reopen, or its hold runs out.
+            // Nothing this client closed can still be held. A close sent before the limit
+            // was turned off, or one that skipped its question for an idle shell, keeps the
+            // command until its hold runs out, even after an undo: pressing it then shows
+            // Rex's "Nothing to reopen", which is better than hiding a close Rex still holds.
             Some(UNDO_CLOSE_OFF)
         } else {
             None

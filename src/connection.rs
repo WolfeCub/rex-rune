@@ -697,9 +697,6 @@ pub struct HostModel {
     pub notices: Vec<DesktopNotice>,
     /// Bells not yet taken by the UI, as (session, block).
     pub bells: Vec<(String, String)>,
-    /// What Rex answered each Undo close, not yet taken by the UI: true for a close it
-    /// restored, false for an empty history.
-    pub undo_outcomes: Vec<bool>,
     /// Latest terminal-initiated copy, consumed once by the foreground UI.
     pub clipboard: Option<clipboard::ClipboardCopy>,
     #[doc(hidden)]
@@ -4650,10 +4647,7 @@ async fn undo_close(
                     Some(rexrs::Error::Api(rexrs::ApiError::NotFound { .. }))
                 ) =>
             {
-                shared.update(|m| {
-                    m.notice = Some("Nothing to reopen".into());
-                    m.undo_outcomes.push(false);
-                });
+                shared.update(|m| m.notice = Some("Nothing to reopen".into()));
                 return Ok(());
             }
             result => result?,
@@ -4682,7 +4676,6 @@ async fn undo_close(
             m.background_views.remove(id);
             m.selected = Some(id.into());
             m.notice = None;
-            m.undo_outcomes.push(true);
             // The restored tab, or the tab of a restored pane, is the one to show.
             if let Some(window) = window {
                 m.choose_tab(id, window);

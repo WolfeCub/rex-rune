@@ -3214,7 +3214,7 @@ dependencies = [
 [[package]]
 name = "rune-accesskit-macos"
 version = "0.27.2"
-source = "git+https://github.com/anomalyco/rune.git?rev=ac6d27555f25efcffcc41497b37015dd3c9a1e0d#ac6d27555f25efcffcc41497b37015dd3c9a1e0d"
+source = "git+https://github.com/anomalyco/rune.git?rev=867d9934425e0c53a9f759f33eee46edb1fe2398#867d9934425e0c53a9f759f33eee46edb1fe2398"
 dependencies = [
  "accesskit",
  "accesskit_consumer",

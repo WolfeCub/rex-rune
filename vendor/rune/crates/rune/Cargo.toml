@@ -316,7 +316,8 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 # for a merged cell. Renamed to `rune-accesskit-macos` and depended on by path, as
 # `vendor/tiny-skia-path` is, not patched, so an app that builds Rune patches nothing of
 # AccessKit. Re-made by `scripts/vendor-accesskit-macos.sh <version>` when AccessKit is bumped.
-accesskit_macos = { package = "rune-accesskit-macos", git = "https://github.com/anomalyco/rune.git", rev = "ac6d27555f25efcffcc41497b37015dd3c9a1e0d", optional = true }
+# Rex: take Rune #7138 for objc2's Bool conversion until the main pin includes it.
+accesskit_macos = { package = "rune-accesskit-macos", git = "https://github.com/anomalyco/rune.git", rev = "867d9934425e0c53a9f759f33eee46edb1fe2398", optional = true }
 rfd = { version = "0.17", optional = true, default-features = false }
 # Names for the interaction watchdog's stack samples (`tooling::interaction::stack`).
 rustc-demangle = "0.1"

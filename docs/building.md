@@ -411,8 +411,9 @@ through `[patch]` in [`Cargo.toml`](../Cargo.toml):
   default latency and FIFO when frame latency is explicitly 1. Rex keeps
   its top-level presentation override, `Tx::system_dark`, GSettings bus handling,
   3 pt native titlebar drag threshold and a read-only `Runtime::ime_purpose` for
-  its tests. The other Rune crates and four of the five upstream registry
-  patches use the same revision. `sctk-adwaita` is left out because Rex keeps
+  its tests. Four of the five upstream registry patches and all other Rune
+  crates use that revision except for [the macOS AccessKit adapter](../vendor/rune/README.md#macos-accesskit-adapter),
+  pinned to `867d9934` for Rune #7138. `sctk-adwaita` is left out because Rex keeps
   Rune's `wayland-csd-frame` feature off. Rex uses an external player for
   activity sounds, so Rune's media features are off and `rune-media` is not
   linked.

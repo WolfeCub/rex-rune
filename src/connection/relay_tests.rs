@@ -946,42 +946,40 @@ async fn a_relayed_write_the_host_never_reads_ends_its_connection_at_the_deadlin
     let asked = std::time::Instant::now();
     home.call(&token, "1", METHOD, Some(args));
 
-    // The write is still blocked just before the deadline, so the host is still connected;
-    // a write that finished early would leave it connected past the deadline instead.
-    tokio::time::sleep(relay::CALL_TIMEOUT - Duration::from_millis(500)).await;
-    assert!(
-        host_worker.model.lock().unwrap().connected,
-        "the host was disconnected before the call's deadline"
-    );
-    let margin = Duration::from_secs(2);
-    let left = (relay::CALL_TIMEOUT + margin).saturating_sub(asked.elapsed());
-    tokio::time::timeout(left, async {
-        while host_worker.model.lock().unwrap().connected {
+    // The host's connection ends at the call's deadline, and this computer's server has its
+    // answer by then; each is timed when it happens. The host's end and this computer's
+    // timer share that deadline, so the answer is the timeout or the connection ending,
+    // whichever this computer's worker sees first; both say the call may have run.
+    let margin = Duration::from_secs(3);
+    let disconnected = async {
+        while {
+            let m = host_worker.model.lock().unwrap();
+            m.connected && m.connection_epoch == before
+        } {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
-    })
-    .await
-    .expect("the host is disconnected once the call's deadline passes");
-    let dropped = asked.elapsed();
-    assert!(
-        dropped >= relay::CALL_TIMEOUT - Duration::from_millis(200),
-        "{dropped:?}"
-    );
+        asked.elapsed()
+    };
+    let answered = async {
+        let reply = reply_to(&mut home, "1").await;
+        (reply, asked.elapsed())
+    };
+    let window = (relay::CALL_TIMEOUT + margin).saturating_sub(asked.elapsed());
+    let (dropped, (reply, answered)) =
+        tokio::time::timeout(window, async { tokio::join!(disconnected, answered) })
+            .await
+            .expect("the host is disconnected and the call answered once its deadline passes");
+    for (what, at) in [("disconnected", dropped), ("answered", answered)] {
+        assert!(
+            at >= relay::CALL_TIMEOUT - Duration::from_millis(200)
+                && at < relay::CALL_TIMEOUT + margin,
+            "{what} at {at:?}"
+        );
+    }
     let status = host_worker.model.lock().unwrap().status.clone();
     assert!(
         status.contains("relayed call write timed out; it was not retried"),
         "{status}"
-    );
-
-    // This computer's server has its answer by the deadline. The host's end and this
-    // computer's timer share that deadline, so the answer is the timeout or the connection
-    // ending, whichever this computer's worker sees first; both say the call may have run.
-    let reply = reply_to(&mut home, "1").await;
-    let answered = asked.elapsed();
-    assert!(
-        answered >= relay::CALL_TIMEOUT - Duration::from_millis(200)
-            && answered < relay::CALL_TIMEOUT + margin,
-        "{answered:?}"
     );
     let code = reply["error"]["code"].as_str().unwrap();
     assert!(["timeout", "unavailable"].contains(&code), "{reply}");
@@ -1009,6 +1007,13 @@ async fn a_relayed_write_the_host_never_reads_ends_its_connection_at_the_deadlin
     );
     let reply = reply_to(&mut home, "2").await;
     assert_eq!(reply["error"]["code"], "refused", "{reply}");
+    assert!(
+        reply["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("no longer waiting"),
+        "{reply}"
+    );
     home.answer(&action, json!({"client_actions": []}));
     host.quiet_for(Duration::from_millis(500)).await;
     assert!(

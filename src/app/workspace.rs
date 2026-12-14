@@ -60,7 +60,8 @@ pub struct HostState {
 pub(super) struct Hold {
     /// The connection the close was checked on; the worker drops it on any other.
     pub epoch: Option<u64>,
-    /// How long Rex holds it for Undo close, when longer than the default.
+    /// How long Rex holds it for Undo close when the close asks for more than the Undo
+    /// Close time limit: a close that skipped its question for an idle shell.
     pub undo_for_secs: Option<u32>,
 }
 
@@ -164,6 +165,17 @@ pub struct Workspace {
     /// What the window system said of the window when the view last ran: whether it is
     /// maximized, and whether it can minimize and maximize.
     pub window_state: std::cell::Cell<super::window_controls::WindowState>,
+    /// Until when each host may still hold a close this client sent: the latest deadline of
+    /// any close sent with a hold. It keeps Undo close offered while the Undo Close time
+    /// limit is Off, and only time changes it.
+    pub(super) undo_until: HashMap<HostId, std::time::Instant>,
+    /// Whether the desktop shows what is behind a rounded window's corners
+    /// (`platform::chrome::composited`), as last asked. Only Rounded window corners reads it.
+    pub window_composited: bool,
+    /// The blink of the cursor that has the keyboard, steady unless Blink speed is set.
+    pub cursor_blink: super::cursor_blink::CursorBlink,
+    /// The Blink cycle field on the Terminal page, shown under Custom.
+    pub blink_cycle_input: rune_kit::NumberFieldState,
     /// The window buttons pressed, in order.
     #[cfg(test)]
     pub window_presses: Vec<super::platform::chrome::buttons::Button>,
@@ -207,16 +219,6 @@ pub struct Workspace {
     /// Last resize awaiting the one-second settle delay before saving preferences.
     pub resized: Option<std::time::Instant>,
     pub sidebar: rune_kit::PaneState,
-    /// The resolved terminal family, or None when the requested one isn't installed.
-    pub terminal_family: Option<&'static str>,
-    /// The platform's monospaced family the grid uses instead when that is None
-    /// (`fonts::Fonts::stand_in`); None as well leaves bundled IBM Plex Mono.
-    pub stand_in_family: Option<&'static str>,
-    /// The family this launch asked for, after `--font`.
-    pub launch_font: String,
-    /// The saved family when the client started, to tell a pending font change from the
-    /// active one.
-    pub launch_saved_font: String,
     pub fonts: super::font_picker::FontState,
     pub title: String,
     #[cfg(test)]
@@ -344,9 +346,8 @@ impl Workspace {
         env_endpoint: Option<&str>,
         mut connect: impl FnMut(&mut Self, usize, bool),
     ) -> Self {
-        let launch_font = options.fonts(&settings).0.to_owned();
-        let launch_saved_font = settings.font_family.clone();
-        let fonts = super::font_picker::FontState::new(&options, &settings);
+        let mut fonts = super::font_picker::FontState::new(&options, &settings);
+        fonts.terminal = terminal_family;
         let explicit_endpoint = options.endpoint.as_deref().or(env_endpoint);
         let explicit_launch =
             explicit_endpoint.is_some() || options.session.is_some() || options.creates_session();
@@ -467,6 +468,10 @@ impl Workspace {
             own_frame: cfg!(test) || super::platform::chrome::OWN_FRAME,
             window_buttons: Default::default(),
             window_state: Default::default(),
+            undo_until: HashMap::new(),
+            window_composited: true,
+            cursor_blink: Default::default(),
+            blink_cycle_input: Default::default(),
             #[cfg(test)]
             window_presses: Vec::new(),
             unified_title: !cfg!(test) && super::platform::chrome::UNIFIED,
@@ -489,10 +494,6 @@ impl Workspace {
             viewport: [1440., 900.],
             resized: None,
             sidebar,
-            terminal_family,
-            stand_in_family: None,
-            launch_font,
-            launch_saved_font,
             fonts,
             title: "Rex".into(),
             #[cfg(test)]
@@ -1240,11 +1241,30 @@ impl Workspace {
         );
     }
 
+    /// Whether the window is drawn with rounded corners while it floats: the setting, where
+    /// Rex draws the frame on a desktop that can show the desktop behind the corners.
+    pub fn rounds_window(&self) -> bool {
+        super::platform::chrome::ROUND_WINDOW
+            && self.own_frame
+            && self.settings.interface.rounded_window_corners
+            && self.window_composited
+    }
+
+    /// Asks the desktop again whether rounded corners can show what is behind them. A
+    /// compositing manager can start or stop while Rex runs, so this is asked whenever the
+    /// window comes forward, and only while the setting is on.
+    pub fn check_compositing(&mut self) {
+        if super::platform::chrome::ROUND_WINDOW && self.settings.interface.rounded_window_corners {
+            self.window_composited = super::platform::chrome::composited();
+        }
+    }
+
     pub fn window_focus(&mut self, focused: bool) {
         self.window_focused = focused;
         self.bindings.sequence.clear();
         if focused {
             self.reload_shortcuts();
+            self.check_compositing();
         } else {
             self.bindings.consumed.clear();
             self.forwarded.clear();
@@ -1464,10 +1484,16 @@ impl Workspace {
 
     pub fn refresh_terminal(&mut self, key: &(HostId, String)) {
         let cell = self.metrics().cell;
+        let forced = self.settings.terminal.cursor_force;
         if let Some(term) = self.terminals.get_mut(key) {
+            let cursor = term.cursor_mark();
             term.refresh();
             term.cache_images(self.images.as_ref());
             term.resize_if_owner(cell);
+            // Activity at the cursor, or a cursor that no longer blinks, is drawn at once.
+            if term.cursor_mark() != cursor || !term.cursor_may_blink(forced, cell) {
+                self.cursor_touched(key);
+            }
         }
         self.reconcile_copy_mode_wake(key);
         self.place_find(key);
@@ -1962,6 +1988,7 @@ impl Workspace {
     /// whose paths Rex types itself into the pane the upload named.
     pub(super) fn typed_into_terminal(&mut self) {
         self.last_terminal_input = Some(std::time::Instant::now());
+        self.cursor_blink.typed();
     }
 
     pub fn terminal_command(&mut self, key: &(HostId, String), command: Command) {
@@ -2634,6 +2661,44 @@ impl Workspace {
         }
     }
 
+    /// Sends a person's close. Rex holds it for Undo close as long as the Undo Close time
+    /// limit says, or as long as `hold` asks when a close skipped its question (#223): that
+    /// close keeps its 10 minutes whatever the limit, because Undo close is its safety net.
+    /// With the limit Off nothing is held and the programs end at once.
+    pub(super) fn send_close(&mut self, host: usize, kind: HumanClose, payload: Value, hold: Hold) {
+        use rex_rune::connection::{
+            DEFAULT_UNDO_CLOSE_SECS, UNDO_CLOSE_MIN_API_REVISION, UNDO_CLOSE_SECS_MIN_API_REVISION,
+        };
+        let secs = hold
+            .undo_for_secs
+            .unwrap_or(self.settings.interface.undo_close.secs());
+        let protocol = &self.hosts[host].model.protocol;
+        // What the server holds it for: its own minute before it took a number of seconds.
+        let held = if secs == 0 || !protocol.api_revision_at_least(UNDO_CLOSE_MIN_API_REVISION) {
+            0
+        } else if protocol.api_revision_at_least(UNDO_CLOSE_SECS_MIN_API_REVISION) {
+            secs
+        } else {
+            DEFAULT_UNDO_CLOSE_SECS
+        };
+        if held > 0 {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(held.into());
+            // A new hold never shortens an earlier, longer one.
+            let known = self.undo_until.entry(self.hosts[host].id).or_insert(until);
+            *known = (*known).max(until);
+        }
+        self.send(
+            host,
+            HostCommand::Close {
+                kind,
+                payload,
+                epoch: hold.epoch,
+                // None is the default hold, as every close asked for before the limit.
+                undo_for_secs: (secs != DEFAULT_UNDO_CLOSE_SECS).then_some(secs),
+            },
+        );
+    }
+
     /// Closing a floating layer cannot be undone, so only Never skips its question.
     pub(super) fn unasked_layer_close(&self) -> bool {
         !self.force_close_confirmation
@@ -2848,13 +2913,13 @@ impl Workspace {
         if let Some(hold) = self.unasked_close(target.host, Closing::Session(&target.session)) {
             let epoch = self.hosts[target.host].model.connection_epoch;
             self.close_panel(tx);
-            self.send(
+            self.send_close(
                 target.host,
-                HostCommand::Close {
-                    kind: HumanClose::Session,
-                    payload: json!({"session_id": target.session}),
+                HumanClose::Session,
+                json!({"session_id": target.session}),
+                Hold {
                     epoch: Some(epoch),
-                    undo_for_secs: hold.undo_for_secs,
+                    ..hold
                 },
             );
             return;
@@ -2927,11 +2992,11 @@ impl Workspace {
             }) {
                 self.close_panel(tx);
             }
-            self.send(
+            self.send_close(
                 index,
-                HostCommand::Close {
-                    kind: HumanClose::Session,
-                    payload: json!({"session_id": reply.session}),
+                HumanClose::Session,
+                json!({"session_id": reply.session}),
+                Hold {
                     epoch: Some(reply.epoch),
                     undo_for_secs: None,
                 },
@@ -3028,15 +3093,7 @@ impl Workspace {
                 };
                 if let Some(hold) = self.unasked_close(target.host, closing) {
                     self.close_panel(tx);
-                    self.send(
-                        target.host,
-                        HostCommand::Close {
-                            kind: HumanClose::Pane,
-                            payload,
-                            epoch: hold.epoch,
-                            undo_for_secs: hold.undo_for_secs,
-                        },
-                    );
+                    self.send_close(target.host, HumanClose::Pane, payload, hold);
                     return;
                 }
                 let title = format!("Close {} in {}?", target.name, target.tab);
@@ -3810,15 +3867,7 @@ impl Workspace {
                 if let Some(session) = session {
                     let mut payload = payload;
                     payload["session_id"] = json!(session.session);
-                    self.send(
-                        session.host,
-                        HostCommand::Close {
-                            kind: HumanClose::Session,
-                            payload,
-                            epoch: None,
-                            undo_for_secs: None,
-                        },
-                    );
+                    self.send_close(session.host, HumanClose::Session, payload, Hold::default());
                     return;
                 }
                 match target.filter(|_| method == "block.close") {
@@ -3826,15 +3875,7 @@ impl Workspace {
                         self.confirmed_pane_close(&target, &payload, Hold::default());
                     }
                     Some(target) => {
-                        self.send(
-                            target.host,
-                            HostCommand::Close {
-                                kind: HumanClose::Pane,
-                                payload,
-                                epoch: None,
-                                undo_for_secs: None,
-                            },
-                        );
+                        self.send_close(target.host, HumanClose::Pane, payload, Hold::default());
                     }
                     None if method == "session.close_window" || method == "block.close" => {
                         if let Some(session) = &self.model().selected {
@@ -3845,15 +3886,7 @@ impl Workspace {
                             } else {
                                 HumanClose::Tab
                             };
-                            self.send(
-                                self.active,
-                                HostCommand::Close {
-                                    kind,
-                                    payload,
-                                    epoch: None,
-                                    undo_for_secs: None,
-                                },
-                            );
+                            self.send_close(self.active, kind, payload, Hold::default());
                         }
                     }
                     None => self.request(&method, payload),

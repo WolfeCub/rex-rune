@@ -492,7 +492,7 @@ A leaked key alone signs nothing useful: the attacker also has to control what g
 - The subkey expires three years after it was made (this one on 2029-11-09 PST). From about 2.5 years in, the release job fails when under 180 days remain, so rotation happens early.
 - **[User]**, offline: add a new signing subkey with the primary key and export the certificate and the new subkey, with the same script as in section 4.
 - **[Agent]:** commit the new certificate, replace the two secrets, and sign the repositories with **both** subkeys during the overlap; drop the old subkey from the secret before it has 180 days left, since the expiry check covers every subkey in CI. Rebuild the site (section 5, step 5).
-- RPM 4 packages carry one signature. The builder selects the last available signing subkey in the certificate. Before switching subkeys, recheck package and metadata verification on both RPM clients and publish instructions to refresh the certificate and metadata trust.
+- RPM 4 packages carry one signature. The builder selects the last available signing subkey in the certificate. Before switching subkeys, recheck package and metadata verification on both RPM clients. Tell dnf and zypper users to [remove the old key, re-import the updated certificate and refresh metadata](releases.md#refresh-the-rpm-certificate-after-a-signing-subkey-change).
 - **What users must do:** pacman users run the `pacman-key --add` command again; the primary key they signed locally has not changed. APT users get the new certificate with a normal package upgrade, because the `.deb` carries `rex-rune.sources`.
 
 ### The OpenPGP subkey leaks (after PR U2)

@@ -3,6 +3,8 @@
 import argparse
 import importlib.util
 import os
+import shutil
+import subprocess
 from pathlib import Path
 import tempfile
 import tomllib
@@ -27,6 +29,13 @@ def stage(site, dist):
             os.environ.update(credentials)
             with Signer(certificate) as signer:
                 builder.rpm_repository(site, certificate, signer, [('0.0.1', root), (version, dist)])
+                # A valid index and checksum for an unsigned package isolate the
+                # client's package signature check from its metadata check.
+                unsigned = site / 'unsigned'
+                unsigned.mkdir()
+                shutil.copyfile(root / 'rex-rune-0.0.1-1.x86_64.rpm', unsigned / 'rex-rune-0.0.1-1.x86_64.rpm')
+                subprocess.run(['createrepo_c', str(unsigned)], check=True)
+                signer.sign(unsigned / 'repodata/repomd.xml', armor=True)
         builder.landing(site, certificate, ['v' + version])
 
 

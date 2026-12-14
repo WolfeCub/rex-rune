@@ -171,19 +171,53 @@ missing packages, signs each `repodata/repomd.xml` with a detached armored
 Signing runs on the runner with the existing package subkey. The Pages job
 receives only public files.
 
+The RPM signature time comes from the immutable RPM's build timestamp, or
+the signing subkey's creation time if it is newer. The file mtime also uses
+the build timestamp because it appears in `primary.xml`. With the same
+subkey and tools, a rebuild preserves package bytes and cached checksums.
+The metadata signature uses the actual signing time. The site builder
+fails above **900,000,000 bytes** across the entire Pages tree, leaving
+headroom under the 1 GB limit.
+
 [Both client configurations](install.md#signed-rpm-repository) require package
-and metadata checks. Zypper also needs `pkg_gpgcheck=1` to check individual
-packages in signed repositories. Rebuilding signs the copies again. If cached
-metadata refers to a previous build, refresh it with `sudo dnf --refresh
-upgrade rex-rune` or `sudo zypper refresh --force rex-rune`. Never bypass a
-failed signature. Use a tag containing the RPM builder when running `repo.yml`.
-An older workflow can replace the entire site with a pacman-only build.
+and metadata checks. dnf expires cached metadata after one hour. Zypper uses
+`type=rpm-md` and `pkg_gpgcheck=1` to check individual packages in signed
+repositories. Never bypass a failed signature. Use a tag containing the RPM
+builder when running `repo.yml`. An older workflow can replace the entire
+site with a pacman-only build.
 
 On tag and manual runs, `rpm-tests` uses a throwaway Ed25519 subkey and the
 same RPM builder with both real architectures and an older test version.
-It tests x86_64 install, execution, upgrade, removal and rejection of altered
-metadata on Fedora, AlmaLinux 10, Tumbleweed and Leap 16. Check the
-`rpm-evidence-*` artifacts. Manual runs neither publish nor use release secrets.
+It verifies both metadata signatures and tests x86_64 install, execution,
+upgrade, removal and rejection of unsigned packages and altered metadata
+on Fedora, AlmaLinux 10, Tumbleweed and Leap 16. Check the `rpm-evidence-*`
+artifacts. Manual runs neither publish nor use release secrets.
+
+### Refresh the RPM certificate after a signing subkey change
+
+Both dnf and zypper users must re-import the updated certificate. RPM 4 can
+keep the old `gpg-pubkey` entry when importing a certificate with the same
+primary key. Download the certificate first and compare **both** the primary
+and new signing subkey fingerprints with the updated
+[key record](../packaging/keys/README.md). Stop on a mismatch.
+
+```sh
+curl -fsSLo rex-linux-archive-key.asc https://pkg.shuv.dev/rex-linux-archive-key.asc
+gpg --show-keys --with-subkey-fingerprint rex-linux-archive-key.asc
+rpmkeys --list
+```
+
+Remove only the old Rex Linux package repository key. Use the command for
+your RPM version after checking the matching entry above.
+
+- RPM 4 (Enterprise Linux 10 and openSUSE) uses `sudo rpm -e gpg-pubkey-17340bab`.
+- RPM 6 (Fedora 45) uses `sudo rpmkeys --delete 4BC4B85F4AF37FA0D834B0B52B192F3817340BAB`.
+
+Then run `sudo rpm --import rex-linux-archive-key.asc`. Refresh metadata with
+`sudo dnf --refresh --repo=rex-rune makecache` or
+`sudo zypper refresh --force rex-rune`. dnf keeps a separate metadata
+keyring and may prompt again. Check the displayed fingerprint before
+accepting the key.
 
 ## Local checks and packaging
 

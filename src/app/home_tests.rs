@@ -376,14 +376,25 @@ fn a_hosts_free_key_runs_on_the_host_and_this_computer_wins_a_shared_key() {
     );
 }
 
-/// What the app asked devbox's worker to run on this computer's server.
+/// What the app asked devbox's worker to run, collected once: actions to run on this
+/// computer's server, and devbox's own `client.action` requests.
+fn runs_sent(host: &flume::Receiver<HostCommand>) -> (Vec<relay::HomeAction>, Vec<Value>) {
+    let (mut home, mut own) = (Vec::new(), Vec::new());
+    for command in host.try_iter() {
+        match command {
+            HostCommand::HomeAction(action) => home.push(*action),
+            HostCommand::Action { request, .. } => own.push(json!(request)),
+            _ => {}
+        }
+    }
+    (home, own)
+}
+
+/// [`runs_sent`], when devbox's own actions must not have been asked for either.
 fn home_actions_sent(host: &flume::Receiver<HostCommand>) -> Vec<relay::HomeAction> {
-    host.try_iter()
-        .filter_map(|command| match command {
-            HostCommand::HomeAction(action) => Some(*action),
-            _ => None,
-        })
-        .collect()
+    let (home, own) = runs_sent(host);
+    assert!(own.is_empty(), "devbox was asked to run {own:?}");
+    home
 }
 
 #[test]
@@ -395,8 +406,9 @@ fn this_computers_action_runs_for_the_hosts_session_and_a_function_is_skipped_an
     // was typed there), naming this computer's worker and devbox's session and pane.
     ctrl(&mut rt, Code::KeyE, 'e');
     rt.frame(1. / 60.);
-    let sent = home_actions_sent(&rig.host);
+    let (sent, own) = runs_sent(&rig.host);
     assert_eq!(sent.len(), 1);
+    assert!(own.is_empty(), "never devbox's own client.action");
     let action = &sent[0];
     assert_eq!(
         json!(action.request),
@@ -413,10 +425,6 @@ fn this_computers_action_runs_for_the_hosts_session_and_a_function_is_skipped_an
             .home
             .commands
             .same_channel(&rt.state.hosts[HOME].connection.commands)
-    );
-    assert!(
-        actions_sent(&rig.host).is_empty(),
-        "never devbox's own client.action"
     );
     assert!(sent_keys(&rig.pty).is_empty(), "the key was the action's");
     assert!(
@@ -1706,4 +1714,136 @@ fn what_this_computers_action_returns_runs_on_the_hosts_session_under_the_usual_
         .push(other);
     rig.ws.sync(HOST, &mut rune::Tx::default());
     assert_eq!(rig.ws.sidebar.is_open(), open);
+}
+
+/// Layered keymaps where devbox and this computer both define `shared`, under different
+/// titles, each bound to its own key.
+fn both_define_shared() -> Rig {
+    let mut rig = rig();
+    let shared = |title: &str| {
+        InspectResponseAction::new("shared")
+            .kind("lua")
+            .title(title)
+    };
+    let host = reply(
+        &rig.ws,
+        "devbox",
+        vec![from(Binding::new(["ctrl+j"], "shared"), "keys.lua:1")],
+        vec![shared("Shared on devbox")],
+        Vec::new(),
+    );
+    let mine = vec![from(Binding::new(["ctrl+e"], "shared"), "init.lua:1")];
+    let home = reply(
+        &rig.ws,
+        "laptop",
+        mine.clone(),
+        vec![
+            shared("Shared here"),
+            InspectResponseAction::new("home_only")
+                .kind("lua")
+                .title("Home only"),
+        ],
+        Vec::new(),
+    );
+    answered(&mut rig.ws, HOST, host);
+    answered(&mut rig.ws, HOME, home.clone());
+    let declaration = declared(&rig.home).pop().expect("one merge");
+    let reply = merged(&declaration, &home, mine);
+    resolved(&mut rig.ws, &declaration, reply);
+    rig
+}
+
+#[test]
+fn each_commands_row_hints_the_key_that_runs_its_own_servers_action() {
+    let rig = both_define_shared();
+    let commands = rig.ws.commands();
+    let detail = |id: &str| {
+        let row = commands.iter().find(|c| c.id == id).expect(id);
+        (row.entry.label.clone(), row.entry.detail.clone())
+    };
+    assert_eq!(
+        detail("local:shared"),
+        ("Shared here".to_owned(), "Ctrl E".to_owned())
+    );
+    assert_eq!(
+        detail("server:shared"),
+        ("Shared on devbox".to_owned(), "Ctrl J".to_owned())
+    );
+}
+
+#[test]
+fn settings_can_record_and_change_this_computers_actions() {
+    let mut rig = both_define_shared();
+    for snapshot in [true, false] {
+        if !snapshot {
+            // devbox has not answered: this computer's own map is in effect, and its
+            // actions can still be recorded.
+            rig.ws.hosts[HOST].model.keymap = None;
+            rig.ws.sync_merged();
+            assert!(matches!(rig.ws.keymap_for(HOST).layer, Layer::Home { .. }));
+        }
+        let rows = rig.ws.shortcut_rows();
+        let row = |action: &str| {
+            let found: Vec<_> = rows.iter().filter(|row| row.action == action).collect();
+            assert_eq!(found.len(), 1, "one row for {action}");
+            found[0]
+        };
+        let unbound = row("home_only");
+        assert_eq!(unbound.title, "Home only");
+        assert!(unbound.recordable, "snapshot {snapshot}");
+        // A name both define is this computer's here: its title, and its key recordable.
+        let shared = row("shared");
+        assert_eq!(shared.title, "Shared here");
+        assert!(shared.recordable, "snapshot {snapshot}");
+    }
+    // Ctrl Enter on a This computer row in Commands opens that row's recorder.
+    rig.ws.picker(false);
+    let entries = rig.ws.entries();
+    let at = entries
+        .iter()
+        .position(|e| e.id.as_deref() == Some("local:home_only"))
+        .expect("the row in Commands");
+    rig.ws.panel.as_mut().unwrap().selected = at;
+    rig.ws.edit_selected_shortcut(&mut rune::Tx::default());
+    let want = rig
+        .ws
+        .shortcut_rows()
+        .into_iter()
+        .find(|row| row.action == "home_only")
+        .unwrap()
+        .id();
+    assert_eq!(rig.ws.recorder.as_ref().map(|r| r.row.clone()), Some(want));
+}
+
+#[test]
+fn this_computers_rows_need_a_connected_host_and_a_pane() {
+    let (mut rig, _) = layered();
+    let row = |ws: &Workspace| {
+        ws.commands()
+            .into_iter()
+            .find(|c| c.id == "local:where")
+            .map(|c| (c.entry.enabled, c.entry.detail))
+            .unwrap()
+    };
+    assert_eq!(row(&rig.ws), (true, "Ctrl E".to_owned()));
+    // An empty session has no pane: with `server` set Rex fills none in.
+    for view in rig.ws.hosts[HOST].model.views.values_mut() {
+        for window in &mut view.windows {
+            window.focused_block_id = None;
+        }
+    }
+    assert_eq!(row(&rig.ws), (false, "Needs a pane on screen".to_owned()));
+    rig.ws.run_home_action("where".into(), None, "key");
+    assert!(home_actions_sent(&rig.host).is_empty());
+    assert!(
+        rig.ws
+            .notices
+            .iter()
+            .any(|n| n.text == "This computer's action needs a pane on screen.")
+    );
+    // A host that is not connected: the row says so, as the key does nothing.
+    rig.ws.hosts[HOST].model.connected = false;
+    assert_eq!(row(&rig.ws), (false, "Host not connected".to_owned()));
+    rig.ws.run_home_action("where".into(), None, "palette");
+    assert!(home_actions_sent(&rig.host).is_empty());
 }

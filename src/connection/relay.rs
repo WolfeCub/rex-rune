@@ -54,14 +54,22 @@ pub enum Verdict {
 /// server, Tailscale, and the host list every device of this user shares. Everything else
 /// is made, including methods newer than this client, because the caller is the person's
 /// own config and Rex's helpers make calls nobody can list ahead of time
-/// (`rex.exec.session` calls `server.version`). `block.method` is judged by the method it
-/// names. Pinned by `relay_tests::the_refused_set_is_pinned`.
+/// (`rex.exec.session` calls `server.version`). Names are compared trimmed and in lower
+/// case, and an empty one is refused. `block.method` is judged by the method it names,
+/// which must be given and may not be `block.method` again. Pinned by
+/// `relay_tests::the_refused_set_is_pinned`.
 pub fn verdict(method: &str, args: Option<&Value>) -> Verdict {
-    let name = match method {
-        "block.method" => args.and_then(|args| args["method"].as_str()).unwrap_or(""),
-        method => method,
-    };
-    let refused = match name {
+    let normal = |name: &str| name.trim().to_ascii_lowercase();
+    let mut name = normal(method);
+    if name == "block.method" {
+        let inner = args.and_then(|args| args["method"].as_str()).map(normal);
+        match inner {
+            Some(inner) if !inner.is_empty() && inner != "block.method" => name = inner,
+            _ => return Verdict::Refuse,
+        }
+    }
+    let refused = match name.as_str() {
+        "" => true,
         "session.attach" | "session.attach_all" | "session.bootstrap" | "session.detach" => true,
         "server.stop" | "server.tailscale" | "hosts.put" | "hosts.remove" => true,
         name => {
@@ -87,6 +95,8 @@ pub enum ToHost {
         method: String,
         args: Option<Value>,
         reply: oneshot::Sender<Answer>,
+        /// When this computer's worker stops waiting for the answer.
+        deadline: Instant,
     },
     /// The action asked a question: Rex relaxed its queue, so typing to the host may go on.
     Promote(Instant),
@@ -165,7 +175,8 @@ fn refusal(message: String) -> ReplyError {
 /// This computer's side of one action's calls, kept with the action that made them.
 pub struct Calls {
     link: Link,
-    made: usize,
+    /// The calls handed to the host so far, by `call_id`: one delivered again is refused.
+    accepted: std::collections::HashSet<String>,
     in_flight: Option<InFlight>,
 }
 
@@ -181,7 +192,7 @@ impl Calls {
     pub fn new(link: Link) -> Self {
         Self {
             link,
-            made: 0,
+            accepted: std::collections::HashSet::new(),
             in_flight: None,
         }
     }
@@ -207,7 +218,12 @@ impl Calls {
                 "Rex Rune does not make {method} on {host} for an action of this computer's config."
             )));
         }
-        if self.made >= MAX_CALLS {
+        if self.accepted.contains(&call_id) {
+            return Err(refusal(format!(
+                "This action's call {call_id} was already made on {host}; it is not made twice."
+            )));
+        }
+        if self.accepted.len() >= MAX_CALLS {
             return Err(refusal(format!(
                 "This action already made {MAX_CALLS} calls on {host}, the most Rex Rune makes for one action."
             )));
@@ -218,23 +234,25 @@ impl Calls {
             )));
         }
         let (reply, answer) = oneshot::channel();
+        let deadline = Instant::now() + CALL_TIMEOUT;
         let sent = self.link.send(ToHost::Call {
             method: method.clone(),
             args,
             reply,
+            deadline,
         });
         if !sent {
             return Err(refusal(format!(
                 "{host} is no longer waiting for this action, so nothing was sent."
             )));
         }
-        self.made += 1;
+        self.accepted.insert(call_id.clone());
         self.in_flight = Some(InFlight {
             call_id,
             method,
             started: Instant::now(),
             answer,
-            timer: Box::pin(tokio::time::sleep(CALL_TIMEOUT)),
+            timer: Box::pin(tokio::time::sleep_until(TokioInstant::from_std(deadline))),
         });
         Ok(())
     }
@@ -377,11 +395,12 @@ pub enum Ended {
 
 /// What the held host's worker does next.
 pub enum Step {
-    /// Make this call once on the host's connection.
+    /// Make this call once on the host's connection, by `deadline`.
     Call {
         method: String,
         args: Option<Value>,
         reply: oneshot::Sender<Answer>,
+        deadline: Instant,
     },
     Ended(Ended, Held),
 }
@@ -416,12 +435,17 @@ impl Hold {
 
     /// Note a call just sent on the host's connection. This computer's worker hands over
     /// one call at a time, so one still out here is one it stopped waiting for.
-    pub fn sent(&mut self, reply: oneshot::Sender<Answer>, response: oneshot::Receiver<String>) {
+    pub fn sent(
+        &mut self,
+        reply: oneshot::Sender<Answer>,
+        response: oneshot::Receiver<String>,
+        deadline: Instant,
+    ) {
         if let Some(active) = &mut self.0 {
             active.call = Some(Out {
                 reply,
                 response,
-                timer: Box::pin(tokio::time::sleep(CALL_TIMEOUT)),
+                timer: Box::pin(tokio::time::sleep_until(TokioInstant::from_std(deadline))),
             });
         }
     }
@@ -468,11 +492,13 @@ impl Hold {
                         method,
                         args,
                         reply,
+                        deadline,
                     })) => {
                         return Poll::Ready(Step::Call {
                             method,
                             args,
                             reply,
+                            deadline,
                         });
                     }
                     Poll::Ready(Some(ToHost::Done(outcome))) => {

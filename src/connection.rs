@@ -3460,14 +3460,29 @@ async fn run_host(
                     }
                     step = state.hold.next(), if state.hold.active() => {
                         match step {
-                            relay::Step::Call { method, args, reply } => {
+                            relay::Step::Call { method, args, reply, deadline } => {
                                 // This computer's worker stopped waiting: never make it late.
                                 if reply.is_closed() {
                                     continue;
                                 }
+                                if std::time::Instant::now() >= deadline {
+                                    let _ = reply.send(Err(rexrs::api::client::ReplyError::new(
+                                        "timeout",
+                                        "The host was busy until the call's time ran out; nothing was sent.",
+                                    )));
+                                    continue;
+                                }
                                 let payload = args.unwrap_or_else(|| json!({}));
-                                match control.transport().detach(&method, payload).await {
-                                    Ok(response) => state.hold.sent(reply, response),
+                                // A write still unfinished at the call's deadline may or may not
+                                // have reached the host: end the connection, never send it again.
+                                let write = tokio::time::timeout_at(
+                                    tokio::time::Instant::from_std(deadline),
+                                    control.transport().detach(&method, payload),
+                                )
+                                .await
+                                .map_err(|_| anyhow::anyhow!("Rex relayed call write timed out; it was not retried"))?;
+                                match write {
+                                    Ok(response) => state.hold.sent(reply, response, deadline),
                                     Err(error @ (rexrs::Error::Transport(_) | rexrs::Error::Closed { .. })) => {
                                         return Err(error.into());
                                     }
@@ -4348,7 +4363,9 @@ async fn run_host(
                 | HostCommand::ReadPorts { .. }
                 | HostCommand::WatchProgramResume { .. }
                 | HostCommand::DownloadConfirm(_)
-                | HostCommand::DownloadCancel(_) => {}
+                | HostCommand::DownloadCancel(_)
+                // Dropping it ends the session host's hold, which tells the person.
+                | HostCommand::RelayedAction(_) => {}
                 _ if in_backoff => shared.update(|m| {
                     m.notice = Some("Action not sent while disconnected. Try it again after reconnecting.".into());
                 }),
@@ -4576,9 +4593,6 @@ const MAY_MOVE_ACTIVE_TAB: [&str; 3] = [
     "session.focus_previous_window",
 ];
 
-/// Focus `target_window` on the server if it exists in `session`'s view and another tab is
-/// currently active. Returns `Ok(false)` when `target_window` is not in the session's view,
-/// so the caller refuses rather than acting on a different tab.
 /// Before a config action, show the server this client's tab (or the focused workspace
 /// slot's tab when one is on screen) and note where it was: a config action acts on the
 /// server's active tab and may switch it. None when the action must not be sent, because
@@ -4655,6 +4669,9 @@ async fn prepare_action(
     Ok(Some(Some((session, before))))
 }
 
+/// Focus `target_window` on the server if it exists in `session`'s view and another tab is
+/// currently active. Returns `Ok(false)` when `target_window` is not in the session's view,
+/// so the caller refuses rather than acting on a different tab.
 async fn align_server_window_to(
     control: &mut Client,
     shared: &Shared,
@@ -4818,9 +4835,10 @@ fn choose_requested_tab(
     }
 }
 
-/// The server's active tab in `session` now, to compare with after a request.
 /// Answer a `client_call_requested` without waiting for the server's receipt. An answer
-/// too large to send is replaced by one saying so, so the action does not wait for it.
+/// too large to send is replaced by one saying so, so the action does not wait for it. A
+/// write that does not finish within a call's time ends the connection, as an input write
+/// does: whether the server got it is unknown, and it is never sent again.
 async fn send_reply(control: &mut Client, reply: rexrs::api::client::Reply) -> Result<()> {
     use rexrs::api::{Method, client::Reply};
     fn settle(error: rexrs::Error) -> Result<()> {
@@ -4832,8 +4850,18 @@ async fn send_reply(control: &mut Client, reply: rexrs::api::client::Reply) -> R
             }
         }
     }
+    async fn write(
+        control: &mut Client,
+        deadline: tokio::time::Instant,
+        reply: Reply,
+    ) -> Result<rexrs::Result<tokio::sync::oneshot::Receiver<String>>> {
+        tokio::time::timeout_at(deadline, control.transport().detach(Reply::NAME, reply))
+            .await
+            .map_err(|_| anyhow::anyhow!("Rex client.reply write timed out; it was not retried"))
+    }
+    let deadline = tokio::time::Instant::now() + relay::CALL_TIMEOUT;
     let call_id = reply.call_id.clone();
-    let reply = match control.transport().detach(Reply::NAME, reply).await {
+    let reply = match write(control, deadline, reply).await? {
         Ok(_) => return Ok(()),
         Err(rexrs::Error::RequestTooLarge { .. }) => relay::reply(
             call_id,
@@ -4844,12 +4872,13 @@ async fn send_reply(control: &mut Client, reply: rexrs::api::client::Reply) -> R
         ),
         Err(error) => return settle(error),
     };
-    match control.transport().detach(Reply::NAME, reply).await {
+    match write(control, deadline, reply).await? {
         Ok(_) => Ok(()),
         Err(error) => settle(error),
     }
 }
 
+/// The server's active tab in `session` now, to compare with after a request.
 fn server_tab(shared: &Shared, session: &str) -> Option<String> {
     shared
         .model

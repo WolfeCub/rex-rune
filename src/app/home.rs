@@ -430,8 +430,12 @@ impl Workspace {
         let Some(at) = self.home_index() else {
             return;
         };
-        let Some(session) = self.model().selected.clone() else {
-            self.inform("This computer's action needs a session on screen.");
+        if !self.model().connected {
+            self.inform("This computer's action was not sent: the host is not connected.");
+            return;
+        }
+        let Some((session, block)) = self.home_action_target() else {
+            self.inform("This computer's action needs a pane on screen.");
             return;
         };
         let label = self.settings.hosts[index].label.trim();
@@ -439,7 +443,7 @@ impl Workspace {
         let mut request = rexrs::api::client::Action::new(action).origin(origin);
         request.args = args;
         request.session_id = Some(session);
-        request.block_id = self.focused_block();
+        request.block_id = Some(block);
         let home = &self.hosts[at];
         let command = HostCommand::HomeAction(Box::new(relay::HomeAction {
             generation: self.keymap_generation,
@@ -453,6 +457,12 @@ impl Workspace {
             },
         }));
         self.send(index, command);
+    }
+
+    /// The session and pane on screen a home action would act on. Both are needed: with
+    /// `server` set, Rex does not fill in the focused pane.
+    pub(super) fn home_action_target(&self) -> Option<(String, String)> {
+        Some((self.model().selected.clone()?, self.focused_block()?))
     }
 
     /// End a pending sequence and key modes where the keymap in effect for the host on

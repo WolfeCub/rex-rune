@@ -1489,7 +1489,7 @@ impl Workspace {
                     Intent::Command(Run::ServerAction(action.name.clone())),
                 )
                 .enabled(!block || in_pane);
-                command.entry.keys = self.shortcut_chords(&action.name, &Value::Null);
+                command.entry.keys = self.server_action_chords(&action.name, false);
                 command.entry.detail = keycaps::spell(&command.entry.keys);
                 command.keywords = Cow::Owned(
                     [
@@ -1515,7 +1515,15 @@ impl Workspace {
         let Some(home) = self.keymap_for(self.active).scope.home else {
             return Vec::new();
         };
-        let in_session = self.model().selected.is_some();
+        // As the key path: the host connected, and a pane to act on, since Rex does not
+        // fill one in for an action run for another server.
+        let blocked = if !self.model().connected {
+            Some("Host not connected")
+        } else if self.home_action_target().is_none() {
+            Some("Needs a pane on screen")
+        } else {
+            None
+        };
         home.iter()
             .filter(|action| action.kind.as_deref() == Some("lua"))
             .filter_map(|action| {
@@ -1533,9 +1541,13 @@ impl Workspace {
                     label,
                     Intent::Command(Run::HomeAction(action.name.clone())),
                 )
-                .enabled(in_session);
-                command.entry.keys = self.shortcut_chords(&action.name, &Value::Null);
+                .blocked_by(blocked);
+                command.entry.keys = self.server_action_chords(&action.name, true);
                 command.entry.detail = keycaps::spell(&command.entry.keys);
+                if let Some(reason) = blocked {
+                    command.entry.keys.clear();
+                    command.entry.detail = reason.into();
+                }
                 command.keywords = Cow::Owned(
                     [
                         Some(&action.name),

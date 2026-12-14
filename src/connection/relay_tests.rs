@@ -279,7 +279,31 @@ fn the_refused_set_is_pinned() {
             "{inner}"
         );
     }
-    assert_eq!(verdict("block.method", None), Verdict::Relay);
+    // Spelled otherwise, or saying nothing, is refused too.
+    for (method, args) in [
+        ("Client.Action", None),
+        (" hosts.put ", None),
+        ("HOSTS.REMOVE", None),
+        ("", None),
+        ("   ", None),
+        ("block.method", None),
+        ("block.method", Some(json!({}))),
+        ("block.method", Some(json!({"method": 7}))),
+        ("block.method", Some(json!({"method": ""}))),
+        ("block.method", Some(json!({"method": "block.method"}))),
+        (
+            "Block.Method",
+            Some(json!({"method": " Client.Set_Script "})),
+        ),
+    ] {
+        assert_eq!(
+            verdict(method, args.as_ref()),
+            Verdict::Refuse,
+            "{method:?} {args:?}"
+        );
+    }
+    let mixed = json!({"method": " Process "});
+    assert_eq!(verdict(" Block.Method", Some(&mixed)), Verdict::Relay);
 }
 
 #[tokio::test(start_paused = true)]
@@ -506,6 +530,16 @@ async fn one_call_at_a_time_and_sixty_four_per_action() {
     );
     pair.host.answer(&first, json!({"rex_version": "x"}));
     reply_to(&mut pair.home, "1").await;
+    // The same call delivered again is not made a second time.
+    pair.home.call(&token, "1", "server.version", None);
+    let reply = reply_to(&mut pair.home, "1").await;
+    assert_eq!(reply["error"]["code"], "refused");
+    assert!(
+        reply["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("not made twice")
+    );
     for n in 2..=relay::MAX_CALLS {
         let call_id = format!("n{n}");
         pair.home.call(&token, &call_id, "server.version", None);

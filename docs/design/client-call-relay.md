@@ -7,7 +7,9 @@
 > own control connection under a short pinned refusal list instead of the allowlists and
 > per-pair consent below (decided for #379; see
 > [Shortcuts](../shortcuts.md#this-computers-actions-in-a-session-on-another-host) and
-> `src/connection/relay.rs`). Same-host actions still send neither field. Everything below
+> `src/connection/relay.rs`). It also refuses bare `server.tailscale`, an empty method and
+> a `block.method` that names no method, stricter than the list as written. Same-host
+> actions still send neither field. Everything below
 > about one host's config reaching another host's sessions through `servers` is still
 > only proposed.
 

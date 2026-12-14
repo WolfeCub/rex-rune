@@ -438,7 +438,9 @@ impl Workspace {
             return;
         };
         let identity = match &entry.action {
-            Intent::Command(Run::ServerAction(name)) => Some((name.clone(), Value::Null)),
+            Intent::Command(Run::ServerAction(name) | Run::HomeAction(name)) => {
+                Some((name.clone(), Value::Null))
+            }
             Intent::CreateOn(host, None) if *host == self.active => {
                 Some(("session.new".to_owned(), Value::Null))
             }

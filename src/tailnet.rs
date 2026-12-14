@@ -165,7 +165,8 @@ pub fn parse_status(json: &str) -> Result<Vec<Machine>> {
     let mut peers: Vec<Machine> = status
         .peer
         .into_values()
-        // Skip Mullvad relays before discovery lists or probes them. Personal exit nodes can run Rex.
+        // Mullvad's relays are dropped here, before discovery lists or probes anything. A
+        // personal exit node has no such tag and can run Rex, so it stays.
         .filter(|node| !node.is_mullvad_exit_node())
         .filter_map(|node| node.machine(false))
         .collect();
@@ -407,7 +408,7 @@ mod tests {
             "n1": {"DNSName": "relay.mullvad.ts.net.", "Online": true, "ExitNodeOption": true,
                    "Tags": ["tag:other", "tag:mullvad-exit-node"]},
             "n2": {"DNSName": "home.example.", "Online": true, "ExitNodeOption": true,
-                   "Tags": ["tag:home"]},
+                   "Tags": ["tag:home", "tag:mullvad-exit-node-2"]},
             "n3": {"DNSName": "laptop.example.", "Tags": null},
             "n4": {"DNSName": "mullvad-test.example."}
           }

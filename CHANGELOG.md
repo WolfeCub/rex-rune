@@ -9,6 +9,7 @@
 
 ### Fixed
 
+- **Add host** no longer lists Mullvad exit nodes or checks them for a Rex server. With the Mullvad add-on, Tailscale reports hundreds of relays as online machines. Your own exit nodes still appear. Thanks to [@Jabbslad](https://github.com/Jabbslad) for the fix ([#376](https://github.com/shuv1337/rex-rune/issues/376)).
 - Context menus close when you switch to another app, along with the outline around what they were opened on. When you return, you can type in the terminal without pressing Escape first. Rename fields, confirmation dialogs, Settings, Commands and the session switcher stay open. Thanks to [@petolofsson](https://github.com/petolofsson) for the fix ([#371](https://github.com/shuv1337/rex-rune/issues/371)).
 - The selected tab stays in view when a tab's title or status word changes in the toolbar or in a workspace slot. Thanks to [@petolofsson](https://github.com/petolofsson) for the fix ([#357](https://github.com/shuv1337/rex-rune/issues/357)).
 - Rex Rune can now connect to SSH gateways that accept Rex commands but have no shell. It asks Rex for the socket without starting a server and can keep the connection open without running a remote command. Thanks to [@bilby91](https://github.com/bilby91) for the fix ([#364](https://github.com/shuv1337/rex-rune/issues/364)).

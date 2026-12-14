@@ -249,7 +249,7 @@ is off by default and is saved locally as `interface.hide_toolbar_buttons: true`
 only when on.
 
 On Linux, **Settings → Interface → Appearance → Rounded window corners**
-uses a continuous 10 pt curve on all four corners of a floating window, so
+uses a continuous 12 pt curve on all four corners of a floating window, so
 the window agrees with the rounded panes inside it. The corners stay square
 when the window is maximized, full screen or reported as tiled by the window
 manager, as sway reports its tiles. A tiling compositor that does not report

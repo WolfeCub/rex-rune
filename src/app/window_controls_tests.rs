@@ -683,7 +683,7 @@ fn rounded_window_corners_draw() {
         assert_eq!(square[4 * i + 3], 255);
         if (x == 0 || x == 959) && (y == 0 || y == 639) {
             assert_eq!(pixel[3], 0);
-        } else if (16..944).contains(&x) || (16..624).contains(&y) {
+        } else if (19..941).contains(&x) || (19..621).contains(&y) {
             // The continuous curve eases into each edge over about 1.53 radii.
             assert_eq!(pixel[3], 255, "{x}, {y}");
         }
@@ -696,10 +696,11 @@ fn rounded_window_corners_draw() {
                 let x = if right { 959 - offset } else { offset };
                 rounded[4 * (y * 960 + x) + 3]
             };
-            assert_eq!(alpha(5), 0);
-            assert!((40..=105).contains(&alpha(6)));
-            assert!(alpha(6) < alpha(7) && alpha(7) < alpha(8));
-            assert!((210..=245).contains(&alpha(9)));
+            // The 12 pt curve's edge row: clear for 7 pixels, then easing in.
+            assert_eq!(alpha(6), 0);
+            assert!((55..=125).contains(&alpha(8)));
+            assert!(alpha(8) < alpha(9) && alpha(9) < alpha(10));
+            assert!((215..=250).contains(&alpha(12)));
         }
     }
     rt.update(|s, tx| {

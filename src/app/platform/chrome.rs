@@ -22,8 +22,9 @@ pub const OWN_FRAME: bool = !cfg!(target_os = "macos");
 /// and Windows shape their own windows, so the setting is not offered there.
 pub const ROUND_WINDOW: bool = cfg!(target_os = "linux");
 
-/// The radius of a rounded window's corners, in window points at every interface zoom.
-pub const WINDOW_RADIUS: f32 = 10.;
+/// The radius of a rounded window's corners, in window points at every interface zoom: the
+/// design system's radius for pane cards and popovers.
+pub const WINDOW_RADIUS: f32 = 12.;
 
 /// Whether the desktop shows what is behind the window where the window draws nothing, so
 /// a rounded corner shows the desktop instead of black: always on Wayland, and on X11 only

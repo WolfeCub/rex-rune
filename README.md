@@ -118,10 +118,10 @@ client, launcher and icons, never the `rex` server.
   sounds, per-kind switches, tab mute, service check and test.
 - **Shortcuts.** Layered keymaps from defaults, `init.lua`, `shortcuts.json` and
   recording, with host-defined modes, the innermost active one named in a chip,
-  and multi-key sequences. The shortcuts and modes of this computer's own Rex
-  config also apply to sessions on other hosts while its server is running; its
-  custom actions [do not run there
-  yet](docs/shortcuts.md#this-computers-rex-config-in-every-session). Commands lists actions and finds them by name or by
+  and multi-key sequences. The shortcuts, modes and [custom
+  actions](docs/shortcuts.md#this-computers-rex-config-in-every-session) of this
+  computer's own Rex config also apply to sessions on other hosts while its server
+  is running. Commands lists actions and finds them by name or by
   abbreviation (`splr` for Split right), lighting the matched letters; the
   switcher, theme, font, host, move-pane and Add host lists and Settings search
   do the same. Rex action compatibility is a focused subset, not yet full Mac
@@ -253,7 +253,8 @@ patches are in [Building and development](docs/building.md). The code layout,
 conventions and platform boundary rules are in [AGENTS.md](AGENTS.md). Release
 signing and verification are in [Publishing a binary release](docs/releases.md).
 
-The Rune toolkit is pinned to `8de8c1c31b394a2c3b8b6ffd0a31381d52175556`.
+The Rune toolkit is pinned to `ac6d27555f25efcffcc41497b37015dd3c9a1e0d`
+except for its [macOS AccessKit adapter](vendor/rune/README.md#macos-accesskit-adapter).
 The [vendoring notes](vendor/rune/README.md) cover the presentation override,
 system appearance, GSettings bus handling, native titlebar drag threshold and
 the IME purpose read-back used by tests.

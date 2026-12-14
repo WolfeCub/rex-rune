@@ -27,7 +27,7 @@ use rex_rune::keymap::{
     Chord, Key as BoundKey, RECORDED, Resolved,
     chain::{self, Origin},
 };
-use rexrs::api::client::{Binding, InspectResponseAction, Removal};
+use rexrs::api::client::{Binding, Removal};
 use rune::{El, Key, KeyEvent, Tx, col, row, text};
 use rune_kit::{Switch, TextInput};
 use serde_json::{Value, json};
@@ -46,7 +46,7 @@ const HELP_COMMAND: &str = "Press a row’s keys to replace or remove them, or R
 const LAYERS: &str = "Shortcuts recorded here override shortcuts.json, which overrides the host's Rex configuration and the built-in defaults. Keys in a named mode apply only while that mode is active; within each mode, bindings are listed in priority order.";
 /// The same, while this computer's config is layered over the session on screen.
 const LAYERS_HOME: &str = "Shortcuts recorded here override shortcuts.json, which overrides this computer's Rex config, which overrides the host's Rex config and the built-in defaults. Keys in a named mode apply only while that mode is active; within each mode, bindings are listed in priority order.";
-const HOME_HELP: &str = "Its shortcuts and key modes also apply to sessions on other hosts. A host's own config adds what they leave free.";
+const HOME_HELP: &str = "Its shortcuts, key modes and custom actions also apply to sessions on other hosts. A host's own config adds what they leave free.";
 /// How a binding of this computer's config is named, on a row for another host's session.
 const THIS_COMPUTER: &str = "This computer's Rex config";
 
@@ -358,7 +358,7 @@ fn client_plans(groups: &[(Identity, Vec<usize>)], bound: &[Bound<'_>]) -> Vec<P
 fn server_plans(
     groups: &[(Identity, Vec<usize>)],
     bound: &[Bound<'_>],
-    server: &[InspectResponseAction],
+    scope: actions::Scope<'_>,
     offered: &[(String, String)],
 ) -> Vec<Plan> {
     let title = |name: &str| {
@@ -367,8 +367,9 @@ fn server_plans(
             .find(|(offer, _)| offer == name)
             .map(|(_, title)| title.clone())
             .or_else(|| {
-                server
-                    .iter()
+                // This computer's actions too, while its config is layered here.
+                (scope.host.iter())
+                    .chain(scope.home.unwrap_or_default())
                     .find(|action| action.name == name)
                     .and_then(|action| action.title.clone())
                     .filter(|title| !title.trim().is_empty())
@@ -457,7 +458,7 @@ fn numpad_twin(index: usize, live: &[usize], bound: &[Bound<'_>]) -> bool {
 #[cfg(test)]
 pub fn rows(
     map: &Resolved,
-    server: &[InspectResponseAction],
+    server: &[rexrs::api::client::InspectResponseAction],
     offered: &[(String, String)],
 ) -> Vec<Row> {
     rows_in(map, actions::Scope::own(server), offered, None)
@@ -485,7 +486,7 @@ pub fn rows_in(
         }
     }
     let mut plans = client_plans(&groups, &bound);
-    plans.extend(server_plans(&groups, &bound, server, offered));
+    plans.extend(server_plans(&groups, &bound, scope, offered));
     // The name of the row each binding belongs to, for another row to say.
     let mut titles = vec![String::new(); bound.len()];
     for plan in &plans {
@@ -580,7 +581,9 @@ pub fn rows_in(
             }
             let recordable = actions::find(&plan.action).map_or_else(
                 || {
-                    server.iter().any(|a| a.name == plan.action)
+                    (server.iter())
+                        .chain(scope.home.unwrap_or_default())
+                        .any(|a| a.name == plan.action)
                         && (plan.args.is_some()
                             || offered.iter().any(|(name, _)| *name == plan.action))
                 },
@@ -812,19 +815,27 @@ impl Workspace {
             host: &self.settings.hosts[self.active].label,
             chain: effective.chain,
         });
-        if self.keymap_snapshot().is_none() {
+        if self.keymap_snapshot().is_none() && effective.scope.home.is_none() {
             return rows_in(effective.resolved, effective.scope, &[], origins);
         }
-        // What Commands lists under Server actions: the host's titled actions that need
-        // no arguments.
-        let offered: Vec<(String, String)> = self
-            .commands()
-            .into_iter()
-            .filter_map(|command| match command.entry.action {
-                Intent::Command(Run::ServerAction(name)) => Some((name, command.entry.label)),
-                _ => None,
-            })
-            .collect();
+        // What Commands lists under Server actions and This computer: the titled actions
+        // that need no arguments.
+        // A name both define is this computer's here, as a recorded key would run it.
+        let mut offered: Vec<(String, String)> = Vec::new();
+        for command in self.commands() {
+            match command.entry.action {
+                Intent::Command(Run::HomeAction(name)) => {
+                    offered.retain(|(offer, _)| *offer != name);
+                    offered.insert(0, (name, command.entry.label));
+                }
+                Intent::Command(Run::ServerAction(name))
+                    if !offered.iter().any(|(offer, _)| *offer == name) =>
+                {
+                    offered.push((name, command.entry.label));
+                }
+                _ => {}
+            }
+        }
         rows_in(effective.resolved, effective.scope, &offered, origins)
     }
 

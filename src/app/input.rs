@@ -130,7 +130,7 @@ fn dispatch(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx, global_only: bool) ->
                     || spec.global()
                     || searching && matches!(spec.name, "client.find.next" | "client.find.previous")
             }
-            actions::Kind::Forward | actions::Kind::Server { .. } => {
+            actions::Kind::Forward | actions::Kind::Server { .. } | actions::Kind::Home { .. } => {
                 !global_only && !in_copy && model.connected
             }
             actions::Kind::Skip => false,
@@ -236,6 +236,14 @@ fn dispatch(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx, global_only: bool) ->
                             window,
                         },
                     );
+                    true
+                }
+                actions::Kind::Home { repeats } => {
+                    s.clear_focus_history_walk();
+                    s.bindings
+                        .consumed
+                        .insert(identity, sequence || once || !repeats);
+                    s.run_home_action(binding.action, binding.args, "key");
                     true
                 }
                 actions::Kind::Skip => false,

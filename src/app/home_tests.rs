@@ -910,3 +910,50 @@ fn the_switch_is_found_by_settings_search_saved_only_when_off_and_says_why_it_is
     let layers = element_text(&rt, "shortcuts-layers").join("");
     assert!(layers.contains("overrides the host's Rex configuration"));
 }
+
+// Run alone with REX_TEST_SNAP_DIR and --ignored; the app's real fonts are process-global.
+// REX_M379_MINIMUM selects 640×480; REX_M379_STOPPED draws the switch with home not running.
+#[test]
+#[ignore = "real-font capture"]
+fn home_shortcuts_draw() {
+    use super::pane_verb_tests::{Camera, studio};
+    let Some(mut camera) = Camera::new() else {
+        return;
+    };
+    let (mut rig, _) = layered();
+    let stopped = std::env::var_os("REX_M379_STOPPED").is_some();
+    if stopped {
+        rig.ws.hosts[HOME].model.connected = false;
+        rig.ws.sync_merged();
+    }
+    let size = if std::env::var_os("REX_M379_MINIMUM").is_some() {
+        (640., 480.)
+    } else {
+        (1024., 700.)
+    };
+    let mut rt = studio(rig.ws, size, Env::new(true, 1.), true);
+    rt.poll = Some(crate::app::poll);
+    rt.update(|s, tx| s.perform(Intent::Settings, tx));
+    settle(&mut rt);
+    rt.update(|s, _| {
+        s.settings_nav.search.text = "computer's Rex config".into();
+        s.settings_search_changed();
+    });
+    settle(&mut rt);
+    click(&mut rt, "settings-hit:0");
+    settle(&mut rt);
+    camera.snap(
+        &mut rt,
+        if stopped {
+            "home-switch-stopped"
+        } else {
+            "home-switch"
+        },
+    );
+    if !stopped {
+        // The rows that say whose config a binding is from: the filter finds them by key.
+        rt.update(|s, _| s.shortcut_filter = rune::TextEdit::new("ctrl+g"));
+        settle(&mut rt);
+        camera.snap(&mut rt, "home-origin-notes");
+    }
+}

@@ -193,6 +193,7 @@ def run(rex, binary, parent, out):
         devbox.start()
         expected = {laptop.process.pid, devbox.process.pid}
         ids = [s.api("server.status").get("host_id") for s in (laptop, devbox)]
+        print("Rex", laptop.api("server.version").get("rex_version"), flush=True)
         assert ids[0] and ids[0] != ids[1], f"the two servers must differ in host_id: {ids}"
         sid = devbox.api("session.create", label="remote",
                          initial_windows=[{"window_label": "Shell", "layout": SHELL}])["session_id"]
@@ -270,9 +271,16 @@ def run(rex, binary, parent, out):
         # 2. devbox gets a config of its own.
         devbox.config.write_text(DEVBOX)
         devbox.reload()
-        desk.key("ctrl+j")
-        wait(lambda: view().get("label") == "devbox-free",
-             "devbox's own action did not run from its free key")
+        # The client hears of the new config a moment later. Until then Ctrl J is the
+        # terminal's own key (a newline), so pressing it early does no harm.
+        for _ in range(5):
+            time.sleep(1.0)
+            desk.key("ctrl+j")
+            time.sleep(0.5)
+            if view().get("label") == "devbox-free":
+                break
+        assert view().get("label") == "devbox-free", \
+            "devbox's own action did not run from its free key"
         ok("devbox's binding on a free key runs devbox's own action on devbox")
         time.sleep(1.5)
         new_tab(["ctrl+g"], "a key both configs bind does what laptop's says")

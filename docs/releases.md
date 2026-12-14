@@ -9,7 +9,7 @@ Complete the [owner setup](#owner-setup-before-the-first-signed-release) before 
 1. Update the version in `Cargo.toml`, the `rex-rune` entry in `Cargo.lock`, and `nix/package.nix`; update `CHANGELOG.md` and installation examples as needed.
 2. Commit and push to `master`. Run **Binary release** manually in GitHub Actions to test without publishing (`gh workflow run release.yml --ref master`, no inputs). Use the candidate branch instead of `master` to test changes to the workflow before merging. The `release-tools` job tests the manifest and signs/verifies fixture metadata using encrypted throwaway keys, deleted at test exit. The separate `manual-signing-test` job gathers real build artifacts, generates metadata, and signs/verifies it with an encrypted throwaway minisign key pair in `$RUNNER_TEMP`, then deletes the key pair. It has only `contents: read`, no environment, and no production secrets. **`publish` never runs on `workflow_dispatch`, even when run on a tag**. Manual runs do not create attestations or enter the `release` environment.
 3. After checking the results, create and push an annotated tag matching the package version, for example `git tag -a v0.5.0 -m 'Rex Rune 0.5.0'` and `git push origin v0.5.0`. Only stable `vX.Y.Z` versions are supported by the manifest generator.
-4. The tag workflow rebuilds all ten packages (two `rex-rune` tarballs, two [bridge tarballs](#the-rex-linux-bridge), two `.deb`s, two `.rpm`s, two pacman packages). The `rpm-tests` job compares both RPM payloads with their corresponding Debian packages and installs, runs and removes the x86_64 RPM in Fedora and openSUSE containers. The separate `attest` job attests all packages using `actions/attest-build-provenance`. `publish` requires successful attestation and proceeds on `v*` tags without pausing because no required reviewer is currently configured on the `release` environment (if a required reviewer is added later, inspect the triggering commit and workflow before approving the deployment). Builds have no signing secrets; `publish` alone receives them.
+4. The tag workflow rebuilds all ten packages (two `rex-rune` tarballs, two [bridge tarballs](#the-rex-linux-bridge), two `.deb`s, two `.rpm`s, two pacman packages). The `rpm-tests` job compares both RPM payloads with their corresponding Debian packages and tests the [signed RPM repository](#signed-rpm-repository) in Fedora, AlmaLinux and openSUSE containers. The separate `attest` job attests all packages using `actions/attest-build-provenance`. `publish` requires successful attestation and proceeds on `v*` tags without pausing because no required reviewer is currently configured on the `release` environment (if a required reviewer is added later, inspect the triggering commit and workflow before approving the deployment). Builds have no signing secrets; `publish` alone receives them.
 5. `publish` gathers both architectures, writes `SHA256SUMS`, generates `latest.json`, and uploads both as the separate `unsigned-release-metadata` artifact **before signing**, so they remain available if signing fails. It also copies `packaging/install/install.sh` byte for byte into `dist/`, signs all three files (the two metadata files and installer), verifies each signature and exact trusted comment against the repository's public keys and candidate tag, and rechecks packages ↔ `SHA256SUMS` ↔ `latest.json` consistency. **A tag run fails closed** if either secret, either public-key file, or a valid signature is missing. Nothing is published on failure.
 6. Only after verification does the job create a draft and upload **all eighteen assets** (ten packages, two detached OpenPGP pacman signatures, `SHA256SUMS`, `SHA256SUMS.minisig`, `latest.json`, `latest.json.minisig`, `install.sh`, `install.sh.minisig`), then publish and mark latest. The same approved job rebuilds and signs the package repository; a separate Pages job deploys its public artifact. Check the assets and attestations. Never move published tags, replace assets, or retrofit signatures onto old releases.
 7. After `publish`, the separate `nix-cachix` job runs once per architecture in the isolated `cachix` environment, which holds only the Cachix token and never the `release` signing keys. It substitutes (or builds) the `x86_64-linux` and `aarch64-linux` Nix package outputs with a Cachix CLI from `flake.lock`'s nixpkgs, checks the binaries and pushes them. It moves the rolling `release-<system>` pin (`--keep-revisions 10`) only when the tag is at or above the highest published stable `vX.Y.Z` release, not GitHub's Latest, which is whichever release published last; runs for one architecture are serialized. Pinning is best effort when tag runs overlap: a newer run can replace a pending `nix-cachix` job, so rerun a canceled or failed job for the newest release, or recover it with `cachix-pin.yml` or the manual steps below. It blocks neither publication nor the Pages deployment. A failed `nix-cachix` job can be rerun: on an older tag it still pushes `./result` if missing but leaves the pin alone, so an older tag never rolls the pin back. `nix-cachix` needs all of `publish`, including `build-repo-site.py` after the GitHub release goes live; if `publish` fails after creating the release, `nix-cachix` is skipped. To recover, fix and rerun `repo.yml` for the package site, then run `gh workflow run cachix-pin.yml --ref master -f tag=vX.Y.Z`: in the same `cachix` environment and pin concurrency group, without the `release` signing keys, it checks that the tag is a published stable release, builds or substitutes it on both architectures, pushes it and moves the pin under the same highest-release guard (it also backfills a release published before the cache existed). Without `-f tag` it pushes the workflow ref and pins nothing. As a local fallback, for each of `x86_64-linux` and `aarch64-linux`, from a checkout of the exact release tag: run `nix build .#packages.<system>.rex-rune` (it substitutes from Cachix if `master` CI cached the commit and builds from source on a cache miss), take `out="$(readlink -f ./result)"`, run `cachix push rex-rune "$out"`, and run `cachix pin rex-rune "release-<system>" "$out" --keep-revisions 10` only if the tag is still the highest published stable release. See [the Nix binary cache](nix.md#binary-cache-cachix).
@@ -69,7 +69,7 @@ signatures. A passing manual test uses throwaway keys, never enters `release`,
 and does not validate the stored production secrets. Do not regenerate either
 configured key just to repeat setup.
 
-Do not paste a private key or password into chat, a PR, the repository, or a command-line argument. The backup private key must never reach GitHub. The OpenPGP package key and Pages now serve Arch at `https://pkg.shuv.dev`; APT remains later work. The package secrets are `PACKAGE_SIGNING_KEY` and `PACKAGE_SIGNING_PASSPHRASE`, not `APT_SIGNING_KEY`. See the [operator walkthrough](auto-update-operator-walkthrough.md#4-the-package-site-and-key-custody-u2) for custody, fingerprints, DNS verification, and the no-dangling-CNAME teardown order.
+Do not paste a private key or password into chat, a PR, the repository, or a command-line argument. The backup private key must never reach GitHub. The OpenPGP package key and Pages serve pacman and RPM clients at `https://pkg.shuv.dev`; APT remains later work. The package secrets are `PACKAGE_SIGNING_KEY` and `PACKAGE_SIGNING_PASSPHRASE`, not `APT_SIGNING_KEY`. See the [operator walkthrough](auto-update-operator-walkthrough.md#4-the-package-site-and-key-custody-u2) for custody, fingerprints, DNS verification, and the no-dangling-CNAME teardown order.
 
 Setup reference for a fresh repository or deliberate rotation (do not overwrite the existing CI key):
 
@@ -151,6 +151,74 @@ or manual guidance, except for pacman's separate package-owned update helper.
 The RPM marker is `channel=rpm` and only offers package-manager guidance.
 See [self-update behavior and validation](self-updates.md).
 
+## Signed RPM repository
+
+The site serves `rpm/$basearch/` for x86_64 and aarch64. Both use the same
+five-release window and exclusions as pacman. Every release after v0.20.1
+must supply both RPMs. All retained RPM versions enter the index. If the
+window contains no RPM release, the site still serves pacman and labels RPM
+as pending. Bootstrap and pending builds publish no RPM configuration.
+
+The immutable GitHub RPMs have no embedded RPM signature. The minisign-signed
+`SHA256SUMS`, `latest.json` hashes and GitHub build attestations identify those
+exact downloads. After verifying the signed checksums, the builder checks the
+RPM name, version, release and architecture and uses `rpmsign --addsign` on
+**separate copies**. Those copies have different file hashes. The builder
+checks each embedded Ed25519 signature against the archive certificate in an
+isolated RPM database before running `createrepo_c`. It checks the index for
+missing packages, signs each `repodata/repomd.xml` with a detached armored
+`.asc` signature and serves the certificate beside it as `repomd.xml.key`.
+Signing runs on the runner with the existing package subkey. The Pages job
+receives only public files.
+
+The RPM signature time comes from the immutable RPM's build timestamp, or
+the signing subkey's creation time if it is newer. The file mtime also uses
+the build timestamp because it appears in `primary.xml`. With the same
+subkey and tools, a rebuild preserves package bytes and cached checksums.
+The metadata signature uses the actual signing time. The site builder
+fails above **900,000,000 bytes** across the entire Pages tree, leaving
+headroom under the 1 GB limit.
+
+[Both client configurations](install.md#signed-rpm-repository) require package
+and metadata checks. dnf expires cached metadata after one hour. Zypper uses
+`type=rpm-md` and `pkg_gpgcheck=1` to check individual packages in signed
+repositories. Never bypass a failed signature. Use a tag containing the RPM
+builder when running `repo.yml`. An older workflow can replace the entire
+site with a pacman-only build.
+
+On tag and manual runs, `rpm-tests` uses a throwaway Ed25519 subkey and the
+same RPM builder with both real architectures and an older test version.
+It verifies both metadata signatures and tests x86_64 install, execution,
+upgrade, removal and rejection of unsigned packages and altered metadata
+on Fedora, AlmaLinux 10, Tumbleweed and Leap 16. Check the `rpm-evidence-*`
+artifacts. Manual runs neither publish nor use release secrets.
+
+### Refresh the RPM certificate after a signing subkey change
+
+Both dnf and zypper users must re-import the updated certificate. RPM 4 can
+keep the old `gpg-pubkey` entry when importing a certificate with the same
+primary key. Download the certificate first and compare **both** the primary
+and new signing subkey fingerprints with the updated
+[key record](../packaging/keys/README.md). Stop on a mismatch.
+
+```sh
+curl -fsSLo rex-linux-archive-key.asc https://pkg.shuv.dev/rex-linux-archive-key.asc
+gpg --show-keys --with-subkey-fingerprint rex-linux-archive-key.asc
+rpmkeys --list
+```
+
+Remove only the old Rex Linux package repository key. Use the command for
+your RPM version after checking the matching entry above.
+
+- RPM 4 (Enterprise Linux 10 and openSUSE) uses `sudo rpm -e gpg-pubkey-17340bab`.
+- RPM 6 (Fedora 45) uses `sudo rpmkeys --delete 4BC4B85F4AF37FA0D834B0B52B192F3817340BAB`.
+
+Then run `sudo rpm --import rex-linux-archive-key.asc`. Refresh metadata with
+`sudo dnf --refresh --repo=rex-rune makecache` or
+`sudo zypper refresh --force rex-rune`. dnf keeps a separate metadata
+keyring and may prompt again. Check the displayed fingerprint before
+accepting the key.
+
 ## Local checks and packaging
 
 ```sh
@@ -164,7 +232,11 @@ python3 scripts/test-install-receipt.py # desktop-file-utils required
 python3 scripts/test-bridge.py dist/rex-linux-*.tar.gz --binary target/release/rex-rune
 # The 0.7.5 updater installing this build, then the first start (a few minutes; see the script).
 bash scripts/bridge-e2e.sh
-python3 scripts/test-arch-repo.py       # Docker, gpg, minisign, zstd; throwaway keys only
+python3 scripts/test-arch-repo.py       # Docker, gpg, minisign, zstd, rpm, createrepo_c
+# With both release RPMs in dist/ and a test image from the rpm-tests matrix:
+scratch=$(mktemp -d)
+python3 scripts/test-rpm-repo.py --site "$scratch/site"
+bash scripts/test-rpm-repo.sh "$scratch/site" "$TEST_IMAGE"
 # The package's root update helper. On a workstation this runs only its unprivileged part;
 # the rest boots systemd in a --privileged container and runs in CI. Never force it locally.
 python3 scripts/test-arch-helper.py     # Docker, gpg, openssl, zstd; throwaway keys only
@@ -174,7 +246,7 @@ actionlint .github/workflows/release.yml
 
 To package locally after a native `cargo build --locked --release --bin rex-rune`, run `python3 scripts/package-release.py` for the tarballs, add `--deb` for Debian packages (`dpkg-dev`), or add `--rpm` for RPMs (`readelf` and nFPM 2.49.2). Both options can be used together. CI pins the nFPM download by SHA-256 on each architecture. Outputs go into ignored `dist/`. Packages include source commit/toolchain information, desktop integration, dependency license declarations, available license texts, font licenses, and icon provenance. Icon redistribution is authorized by the project owner; it is not covered by the project's MIT license.
 
-RPM files are named `rex-rune-<version>-1.x86_64.rpm` and `rex-rune-<version>-1.aarch64.rpm`. They carry the same payload as the Debian packages with a different channel marker. Linked and runtime-loaded libraries are declared as RPM library capabilities so both Fedora and openSUSE can select their own providers. The RPMs have no embedded signatures; verify the signed checksums and GitHub provenance as for the Debian packages. The release workflow saves package inspection and install/removal logs as `rpm-evidence-*` artifacts, including on a manual run. No RPM repository is published on `pkg.shuv.dev`.
+RPM files are named `rex-rune-<version>-1.x86_64.rpm` and `rex-rune-<version>-1.aarch64.rpm`. They carry the same payload as the Debian packages with a different channel marker. Linked and runtime-loaded libraries are declared as RPM library capabilities so both Fedora and openSUSE can select their own providers. For the distinction between GitHub assets and repository copies, see [Signed RPM repository](#signed-rpm-repository).
 
 The standalone installer is separately signed with trusted comment
 `rex-linux vX.Y.Z install.sh`, attested alongside the packages, and excluded from

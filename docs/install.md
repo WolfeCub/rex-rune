@@ -72,6 +72,62 @@ A `rex-linux-bin` install needs no change to `pacman.conf`: its next
 `sudo pacman -Syu` asks to replace it with `rex-rune-bin`. See
 [Renamed from Rex Linux](legacy-rex-linux.md).
 
+## Signed RPM repository
+
+Use dnf on Fedora or Enterprise Linux 10, or zypper on openSUSE Tumbleweed
+or Leap 16. The [package site](https://pkg.shuv.dev/) lists both repository
+files once the first release with RPMs is deployed. If the links are missing,
+wait for publication before setting up the repository.
+
+The packages require **glibc 2.39 or newer**. RHEL 9, AlmaLinux 9, Rocky
+Linux 9 and Leap 15.6 can verify the signatures but have older glibc. On RHEL 10 you
+need the full desktop library repositories. The Red Hat UBI 10 repositories
+alone lack `xdg-utils` and `libxkbcommon-x11`.
+
+First download the archive certificate and compare its primary fingerprint
+with [the committed key record](../packaging/keys/README.md).
+
+```sh
+curl -fsSLo rex-linux-archive-key.asc https://pkg.shuv.dev/rex-linux-archive-key.asc
+gpg --show-keys --with-colons rex-linux-archive-key.asc | awk -F: '/^fpr:/ {print $10; exit}'
+```
+
+Continue only if it prints `4BC4B85F4AF37FA0D834B0B52B192F3817340BAB`.
+The key retains the project's former name. Importing it trusts the key for
+RPM packages system-wide. dnf may ask separately about the metadata key.
+Check the fingerprint again before accepting. Some versions display the
+signing subkey, `55B8D5A1BB0A48B766F0323FB588FF9861CADE75`.
+
+```sh
+sudo rpm --import rex-linux-archive-key.asc
+```
+
+**Fedora, RHEL 10, AlmaLinux 10 and Rocky Linux 10**
+
+```sh
+curl -fsSLo rex-rune.repo https://pkg.shuv.dev/rpm/dnf/rex-rune.repo
+sudo install -m 0644 rex-rune.repo /etc/yum.repos.d/rex-rune.repo
+sudo dnf install rex-rune
+rex-rune --version
+```
+
+**openSUSE Tumbleweed and Leap 16**
+
+```sh
+curl -fsSLo rex-rune.repo https://pkg.shuv.dev/rpm/zypper/rex-rune.repo
+sudo zypper ar "$PWD/rex-rune.repo"
+sudo zypper refresh rex-rune
+sudo zypper install rex-rune
+rex-rune --version
+```
+
+Keep package and metadata checks enabled. Refuse a signature failure. The
+`--allow-unsigned-rpm` flag in [Manual download](#manual-download) applies
+only to verified local GitHub downloads. Get updates with
+`sudo dnf upgrade rex-rune` or `sudo zypper update rex-rune`. To stop using
+the repository, remove `/etc/yum.repos.d/rex-rune.repo` on dnf systems or
+run `sudo zypper rr rex-rune` on openSUSE.
+
 ## One-command user install or upgrade
 
 ```sh
@@ -145,7 +201,7 @@ and `sudo zypper remove rex-rune` on openSUSE. Removal preserves preferences and
 leaves Rex servers running. Avoid mixing installation methods: a user installation can shadow
 `/usr/bin/rex-rune`.
 
-RPMs are available in releases after v0.20.1. The files have no embedded RPM
+GitHub releases after v0.20.1 include RPMs. These downloads have no embedded RPM
 signature. Verify the signed `SHA256SUMS` first; GitHub build provenance is
 also available for each RPM. On openSUSE, use Zypper with `--allow-unsigned-rpm`
 for the verified local file.
@@ -264,5 +320,5 @@ The [install-script review](install-script-review.md) records the independent
 supply-chain review and the findings applied to the installer.
 
 Packaging includes the Nix flake, Linux tarballs, Debian/Ubuntu packages and the
-pacman package. RPM packages are provided for Fedora and openSUSE. Flatpak and
-AUR packages are not provided.
+pacman package. RPM packages are provided for Fedora, Enterprise Linux 10 and
+openSUSE. Flatpak and AUR packages are not provided.

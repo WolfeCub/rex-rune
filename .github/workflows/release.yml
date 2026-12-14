@@ -197,6 +197,10 @@ jobs:
         include:
           - distro: fedora
             image: 'fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c'
+          - distro: alma10
+            image: 'almalinux:10@sha256:ccf217024b3d5e268cc208d1edb384a1edee6359370cf6ea1ecbc42254e57375'
+          - distro: leap16
+            image: 'opensuse/leap:16.0@sha256:d6beaafc1474b65014958cc519a5cecaa4807e7c392cd147a7884375e6d29fff'
           - distro: opensuse
             image: 'opensuse/tumbleweed:latest@sha256:db1bb244ccae8f833e5c7b97cce0e910e6dd4a535c530eeebfc0414a13ba7bd0'
     steps:
@@ -208,14 +212,22 @@ jobs:
           pattern: linux-*
           path: dist
           merge-multiple: true
+      - name: Stage a signed RPM repository with a throwaway Ed25519 subkey
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gnupg rpm createrepo-c
+          mkdir rpm-evidence
+          python3 scripts/test-rpm-repo.py --site "$RUNNER_TEMP/site"
       - name: Inspect RPMs and test package-manager install and removal
         env:
           TEST_DISTRO: ${{ matrix.distro }}
           TEST_IMAGE: ${{ matrix.image }}
         shell: bash
         run: |
-          mkdir rpm-evidence
-          bash scripts/test-rpm.sh "$TEST_DISTRO" "$TEST_IMAGE" 2>&1 | tee "rpm-evidence/$TEST_DISTRO.txt"
+          if [[ "$TEST_DISTRO" == fedora || "$TEST_DISTRO" == opensuse ]]; then
+            bash scripts/test-rpm.sh "$TEST_DISTRO" "$TEST_IMAGE" 2>&1 | tee "rpm-evidence/$TEST_DISTRO.txt"
+          fi
+          bash scripts/test-rpm-repo.sh "$RUNNER_TEMP/site" "$TEST_IMAGE" 2>&1 | tee "rpm-evidence/$TEST_DISTRO-repo.txt"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -359,8 +371,8 @@ jobs:
           pattern: linux-*
           path: dist
           merge-multiple: true
-      - name: Install minisign
-        run: sudo apt-get update && sudo apt-get install -y minisign
+      - name: Install signing and repository tools
+        run: sudo apt-get update && sudo apt-get install -y minisign gnupg rpm createrepo-c
       - name: Checksums and manifest
         id: metadata
         run: |
@@ -424,6 +436,7 @@ jobs:
 
           **Downloads:** `x86_64` / `amd64` for Intel/AMD; `aarch64` / `arm64` for ARM64.
           - **Debian/Ubuntu:** `sudo apt install ./rex-rune_*.deb` (choose your architecture).
+          - **Signed RPM repository:** [Set up dnf or zypper](https://github.com/shuv1337/rex-rune/blob/master/docs/install.md#signed-rpm-repository) for package-manager updates. The RPM downloads below are separate release assets.
           - **Fedora:** `sudo dnf install ./rex-rune-*.rpm` (choose your architecture and verify the signed checksums first).
           - **openSUSE:** `sudo zypper install --allow-unsigned-rpm ./rex-rune-*.rpm` (choose your architecture and verify the signed checksums first).
           - **User install/upgrade:** `curl --proto '=https' --tlsv1.2 -fsSL https://github.com/shuv1337/rex-rune/releases/latest/download/install.sh | sh`. Verifies the release before installing; needs `desktop-file-utils` and minisign or OpenSSL 3+.

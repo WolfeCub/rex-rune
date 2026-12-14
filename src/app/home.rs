@@ -141,6 +141,12 @@ fn own(host: &HostState, generation: u64) -> Option<&Arc<Snapshot>> {
         .filter(|k| host.model.connected && k.generation == generation)
 }
 
+/// [`own`], unless the server has said its config changed since: a keymap that is being
+/// replaced still runs its host's own keys, but is not layered with another host's.
+fn settled(host: &HostState, generation: u64) -> Option<&Arc<Snapshot>> {
+    own(host, generation).filter(|_| !host.model.keymap_refreshing)
+}
+
 /// The machine and account a host's server said it runs as.
 fn machine(host: &HostState) -> Option<&str> {
     let process = host.model.server_info.process.reported()?;
@@ -156,7 +162,8 @@ fn index(settings: &Settings, home: &Home) -> Option<usize> {
         .position(|host| host.shared.is_none() && host.endpoint == home.endpoint)
 }
 
-/// The home host and its current keymap, while the switch is on and that host is connected.
+/// The home host and its current keymap, while the switch is on and that host is connected
+/// with a keymap that is not being replaced.
 fn ready<'a>(
     hosts: &'a [HostState],
     settings: &Settings,
@@ -167,7 +174,7 @@ fn ready<'a>(
         return None;
     }
     let index = index(settings, home)?;
-    Some((index, own(hosts.get(index)?, generation)?))
+    Some((index, settled(hosts.get(index)?, generation)?))
 }
 
 /// The keymap in effect for host `index`, from the parts of a workspace it reads, so a
@@ -203,7 +210,10 @@ pub(super) fn effective<'a>(
         return today;
     };
     let home_model = &hosts[at].model;
-    if machine(host).is_some_and(|id| machine(&hosts[at]) == Some(id)) {
+    // A host whose own keymap is being replaced keeps it, unlayered, until the new one.
+    if host.model.keymap_refreshing
+        || machine(host).is_some_and(|id| machine(&hosts[at]) == Some(id))
+    {
         return today;
     }
     let layered = |resolved, reply: &'a KeymapResponse, layer, chain| Effective {
@@ -297,7 +307,7 @@ impl Workspace {
         let ready = ready(&self.hosts, &self.settings, &self.home, generation).map(|(at, _)| at);
         let mut plans = HashMap::new();
         for (index, host) in self.hosts.iter().enumerate() {
-            let (Some(home), Some(snapshot)) = (ready, own(host, generation)) else {
+            let (Some(home), Some(snapshot)) = (ready, settled(host, generation)) else {
                 continue;
             };
             if index == home
@@ -365,7 +375,7 @@ impl Workspace {
         let still_current = |id: &HostId, key: &MergeKey| {
             let host = hosts.iter().find(|host| host.id == *id);
             host.is_some_and(|host| {
-                own(host, generation).is_some_and(|k| key.is(k, host.model.connection_epoch))
+                settled(host, generation).is_some_and(|k| key.is(k, host.model.connection_epoch))
             })
         };
         let stale: Vec<HostId> = self
@@ -462,23 +472,35 @@ impl Workspace {
         lines
     }
 
-    /// Whether host `index` is waiting for the home worker's answer to its merge: one was
-    /// asked for and neither its result nor its refusal is in. Until then the host's own
-    /// reply is in effect, and what it says of `shortcuts.json` may not hold for long.
+    /// Whether host `index` is waiting for this computer's config to be layered over its
+    /// keymap: a merge was asked for and neither its result nor its refusal is in, or one is
+    /// about to be asked for because either server's keymap is on its way (just connected,
+    /// reloading, or answering a new generation). Until then the host's own reply is in
+    /// effect, and what it says of `shortcuts.json` may not hold for long.
     pub(super) fn merge_pending(&self, index: usize) -> bool {
-        let Some((home, base)) = ready(
-            &self.hosts,
-            &self.settings,
-            &self.home,
-            self.keymap_generation,
-        ) else {
+        let generation = self.keymap_generation;
+        let home = self.home_index().filter(|home| *home != index);
+        let Some(home) = home.filter(|_| self.settings.local_rex_config) else {
             return false;
         };
-        let id = self.hosts[index].id;
+        let (Some(host), Some(at)) = (self.hosts.get(index), self.hosts.get(home)) else {
+            return false;
+        };
+        if !at.model.connected || machine(host).is_some_and(|id| machine(at) == Some(id)) {
+            return false;
+        }
+        let Some(base) = settled(at, generation) else {
+            // A keymap this computer's server refused will not arrive.
+            return at.model.keymap_error.is_none();
+        };
+        if host.model.keymap_refreshing {
+            return true;
+        }
+        let id = host.id;
         let Some(plan) = (self.home.plans.get(&id)).filter(|plan| plan.chain.is_some()) else {
             return false;
         };
-        let model = &self.hosts[home].model;
+        let model = &at.model;
         let refused = model.merged_errors.get(&id.0);
         merged_for(model, base, plan, id).is_none()
             && refused.is_none_or(|(key, _)| *key != plan.key)

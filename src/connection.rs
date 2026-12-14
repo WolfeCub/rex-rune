@@ -630,6 +630,10 @@ pub struct HostModel {
     pub keymap: Option<Arc<keymap::Snapshot>>,
     pub keymap_error: Option<String>,
     pub keymap_revision: u64,
+    /// The server said its config changed, or may have, and the new keymap is not in yet.
+    /// `keymap` is still the old one and still runs this host's own keys until then; it
+    /// is only no longer layered with another host's (#379).
+    pub keymap_refreshing: bool,
     /// On this computer's own server only: its config resolved above another host's, by the
     /// front end's name for that host. Cleared with the connection; see [`keymap::Merged`].
     pub merged: HashMap<u64, Arc<keymap::Merged>>,
@@ -1582,6 +1586,7 @@ impl Shared {
                 m.actions_in_flight = 0;
                 m.keymap = None;
                 m.keymap_revision += 1;
+                m.keymap_refreshing = false;
                 m.merged.clear();
                 m.merged_errors.clear();
                 m.ports.clear();

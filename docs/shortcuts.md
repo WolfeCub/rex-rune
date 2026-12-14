@@ -226,9 +226,8 @@ session's host is offline, has not answered, or rejects the keymap request, loca
 defaults plus overrides work instead, or this computer's own keymap while [its
 config applies](#this-computers-rex-config-in-every-session). A keymap error never
 disconnects the host; Settings → Shortcuts retains its explanation. Config changes
-refresh by hash and server instance, and every reconnect registers again. A keymap
-stops being used the moment its server says the config changed, not when the new
-one arrives: a pending key sequence is dropped and a key mode ends there.
+refresh by hash and server instance, and every reconnect registers again. A host's
+own keymap stays in effect until its replacement arrives.
 
 ### This computer's Rex config in every session
 
@@ -260,10 +259,12 @@ What it needs and what it never does:
   the same files, so it is not layered.
 - A host that is offline, has not answered or rejected the keymap request has no
   config to layer under: this computer's own keymap is used for it.
-- A stale map is never used: when this computer's config is reloaded, its server goes
-  away, the host reconnects or the switch is turned off, a pending key sequence is
-  dropped and a key mode entered under the layered map ends at that moment. Nothing
-  typed so far is replayed. If this computer's server refuses the request, the host
+- A stale layered map is never used: when this computer's config or the host's is
+  reloaded, this computer's server goes away, the host reconnects or the switch is
+  turned off, the layered map is dropped at once, a pending key sequence is dropped
+  and a key mode entered under it ends at that moment, not when the new map arrives.
+  Until it does, the host's own keymap applies, as it does without this feature.
+  Nothing typed so far is replayed. If this computer's server refuses the request, the host
   keeps its own keymap and Settings → Shortcuts says why.
 
 What runs where, for a session on another host:

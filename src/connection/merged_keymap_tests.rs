@@ -19,6 +19,8 @@ struct Home {
     refuse: Arc<AtomicBool>,
     /// Take keymap requests but answer none until this is cleared.
     hold: Arc<AtomicBool>,
+    /// Drop the connection instead of answering a held request.
+    cut: Arc<AtomicBool>,
 }
 
 fn chained(request: &Value) -> bool {
@@ -36,7 +38,7 @@ async fn serve(
     home: Home,
     mut events: tokio::sync::mpsc::UnboundedReceiver<Option<Value>>,
 ) {
-    loop {
+    'connection: loop {
         let mut ws = accept(&listener, "rex.control.v1").await;
         welcome(&mut ws, 21).await;
         loop {
@@ -54,6 +56,9 @@ async fn serve(
                             let merge = chained(&asked);
                             home.requests.lock().unwrap().push(asked);
                             while home.hold.load(Ordering::SeqCst) {
+                                if home.cut.swap(false, Ordering::SeqCst) {
+                                    continue 'connection;
+                                }
                                 tokio::time::sleep(Duration::from_millis(5)).await;
                             }
                             if merge && home.refuse.load(Ordering::SeqCst) {
@@ -195,66 +200,93 @@ async fn a_merge_is_asked_once_then_again_on_a_config_change_and_after_a_reconne
     let second = host.model.lock().unwrap().merged[&HOST].clone();
     assert!(second.serial > first.serial, "every result is a new one");
 
-    // A changed config whose reply is slow: the old base map and the merge over it go
-    // when the event arrives, not when the replacement does.
+    // A changed config whose reply is slow. The merge over the old config goes when the
+    // event arrives. The base map stays, with its revision, until the replacement does,
+    // as it always has: it is only marked as being replaced.
+    let held = |m: &HostModel, hash: &str, revision: u64| {
+        m.connected
+            && m.keymap_refreshing
+            && m.merged.is_empty()
+            && m.keymap_revision == revision
+            && m.keymap
+                .as_ref()
+                .is_some_and(|k| k.reply.config.hash == hash)
+    };
+    let revision = host.model.lock().unwrap().keymap_revision;
     home.hold.store(true, Ordering::SeqCst);
     *home.hash.lock().unwrap() = "h2b".into();
     events
         .send(event("keymap_changed", json!({"hash":"h2b"})))
         .unwrap();
-    until(&host, "the stale maps to go", |m| {
-        m.keymap.is_none() && m.merged.is_empty()
+    until(&host, "the merge to go and the base to stay", |m| {
+        held(m, "h2", revision) && asked().len() == 5
     })
     .await;
-    assert!(host.model.lock().unwrap().connected);
-    until(&host, "the base map to be asked for", |_| {
-        asked().len() == 5
-    })
-    .await;
-    assert!(
-        host.model.lock().unwrap().keymap.is_none(),
-        "and not answered"
-    );
     home.hold.store(false, Ordering::SeqCst);
     until(&host, "the merge over h2b", |m| {
         merged_hash(m).as_deref() == Some("h2b")
     })
     .await;
     let second = host.model.lock().unwrap().merged[&HOST].clone();
+    assert!(!host.model.lock().unwrap().keymap_refreshing);
     assert_eq!(asked().len(), 6);
 
-    // A dropped event means the config may have changed: both are asked again.
+    // A dropped event means the config may have changed: the same, and both are asked
+    // again.
+    let revision = host.model.lock().unwrap().keymap_revision;
+    home.hold.store(true, Ordering::SeqCst);
     events
         .send(event(
             "event_dropped",
             json!({"event_type":"keymap_changed"}),
         ))
         .unwrap();
+    until(&host, "the merge to go after a dropped event", |m| {
+        held(m, "h2b", revision) && asked().len() == 7
+    })
+    .await;
+    home.hold.store(false, Ordering::SeqCst);
     until(&host, "the merge after a dropped event", |m| {
         m.merged
             .get(&HOST)
             .is_some_and(|merged| merged.serial > second.serial)
     })
     .await;
+    assert!(!host.model.lock().unwrap().keymap_refreshing);
     assert_eq!(asked().len(), 8);
 
-    // The connection drops. The merge goes with it, and the next connection asks again
-    // without being told to: the declaration is the worker's to keep.
+    // The connection drops while a replacement is awaited. The mark goes with the
+    // connection, and the next one asks again without being told to: the declaration is
+    // the worker's to keep.
     let epoch = host.model.lock().unwrap().connection_epoch;
+    home.hold.store(true, Ordering::SeqCst);
     *home.hash.lock().unwrap() = "h3".into();
-    events.send(None).unwrap();
+    events
+        .send(event("keymap_changed", json!({"hash":"h3"})))
+        .unwrap();
+    until(&host, "the reload to be asked for", |m| {
+        m.keymap_refreshing && asked().len() == 9
+    })
+    .await;
+    home.cut.store(true, Ordering::SeqCst);
+    until(&host, "the connection to drop", |m| !m.connected).await;
+    {
+        let m = host.model.lock().unwrap();
+        assert!(!m.keymap_refreshing && m.keymap.is_none() && m.merged.is_empty());
+    }
+    home.hold.store(false, Ordering::SeqCst);
     until(&host, "the merge on the next connection", |m| {
         merged_hash(m).as_deref() == Some("h3")
     })
     .await;
     {
         let m = host.model.lock().unwrap();
-        assert!(m.connected && m.connection_epoch > epoch);
+        assert!(m.connected && m.connection_epoch > epoch && !m.keymap_refreshing);
         assert_eq!(m.keymap.as_ref().unwrap().reply.config.hash, "h3");
     }
     let requests = asked();
-    assert_eq!(requests.len(), 10);
-    assert!(!chained(&requests[8]) && chained(&requests[9]));
+    assert_eq!(requests.len(), 11);
+    assert!(!chained(&requests[9]) && chained(&requests[10]));
 
     // Dropped: the result goes at once, and a later change asks for the base map alone.
     host.commands
@@ -272,8 +304,8 @@ async fn a_merge_is_asked_once_then_again_on_a_config_change_and_after_a_reconne
     })
     .await;
     let requests = asked();
-    assert_eq!(requests.len(), 11);
-    assert!(!chained(&requests[10]));
+    assert_eq!(requests.len(), 12);
+    assert!(!chained(&requests[11]));
     assert!(host.model.lock().unwrap().merged.is_empty());
     drop(host);
     server.await.unwrap();

@@ -130,18 +130,15 @@ impl Declared {
         });
     }
 
-    /// The server's config changed, or may have: what was resolved from the old one is
-    /// stale from this moment, not from the replacement's arrival, so no mode or prefix
-    /// keeps running under it while a reply is awaited. Wakes the front end.
+    /// The server's config changed, or may have. The base keymap stays in effect for this
+    /// host's own keys until its replacement arrives, as it always did. What is layered is
+    /// stale from this moment: the merges go at once and the base is marked as refreshing,
+    /// so no mode or prefix keeps running under a merged map while a reply is awaited.
+    /// Wakes the front end. [`refresh`] always follows, and clears the mark.
     pub(super) fn invalidate(&self, shared: &Shared) {
-        let held = {
-            let m = shared.model.lock().expect("host model");
-            m.keymap.is_some() || !m.merged.is_empty() || !m.merged_errors.is_empty()
-        };
-        if held {
+        if self.base.is_some() {
             shared.update(|m| {
-                m.keymap = None;
-                m.keymap_revision += 1;
+                m.keymap_refreshing = true;
                 m.merged.clear();
                 m.merged_errors.clear();
             });
@@ -201,6 +198,7 @@ pub(super) async fn refresh(control: &mut Client, shared: &Shared, declaration: 
                 }));
                 m.keymap_error = None;
                 m.keymap_revision += 1;
+                m.keymap_refreshing = false;
             });
         }
         Err(error) => {
@@ -210,6 +208,7 @@ pub(super) async fn refresh(control: &mut Client, shared: &Shared, declaration: 
                 m.keymap = None;
                 m.keymap_error = Some(message);
                 m.keymap_revision += 1;
+                m.keymap_refreshing = false;
             });
         }
     }

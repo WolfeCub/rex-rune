@@ -681,15 +681,16 @@ fn home_going_away_mid_sequence_drops_the_prefix_and_replays_nothing() {
     rt.update(|s, _| answered(s, HOME, home.clone()));
     rt.frame(1. / 60.);
     assert_eq!(chip(&rt), None);
-    // The same when the new config's keymap is slow to arrive: the worker drops the old
-    // one as soon as it hears of the change, while still connected.
+    // The same when the new config's keymap is slow to arrive: the worker says the old one
+    // is being replaced and drops its merges, while still connected. (The worker's side of
+    // this is `a_reload_of_this_computers_config_ends_the_merged_map_at_once`.)
     ctrl(&mut rt, Code::KeyR, 'r');
     rt.frame(1. / 60.);
     assert_eq!(chip(&rt).as_deref(), Some("resize"));
     rt.update(|s, tx| {
         let mut model = s.hosts[HOME].model.clone();
-        model.keymap = None;
-        model.keymap_revision += 1;
+        model.keymap_refreshing = true;
+        model.merged.clear();
         *s.hosts[HOME].connection.model.lock().unwrap() = model;
         s.sync_host(s.hosts[HOME].id, tx);
     });
@@ -699,6 +700,7 @@ fn home_going_away_mid_sequence_drops_the_prefix_and_replays_nothing() {
         None,
         "no mode outlives the keymap it was entered under"
     );
+    assert!(rt.state.hosts[HOME].model.keymap.is_some());
     assert_eq!(rt.state.keymap_for(HOST).layer, Layer::Own);
     // Nothing started, stopped or reconnected this computer's server, and no session or
     // action was asked of it.
@@ -1126,4 +1128,384 @@ fn a_pending_merge_holds_back_the_hosts_own_shortcut_problems() {
     wake(&mut rig.ws, HOME);
     assert_eq!(toasts(&rig.ws), 1);
     assert!(rig.ws.notices.iter().any(|n| n.text.contains("on devbox")));
+}
+
+/// A Rex server for a real host worker. It answers `session.bootstrap` with no sessions and
+/// every `client.keymap` as a server with this config would: `config` above the layers the
+/// request names, without the defaults on the `unbound` keys.
+struct Fake {
+    endpoint: String,
+    hash: Arc<std::sync::Mutex<String>>,
+    /// Take keymap requests but answer none until this is cleared.
+    hold: Arc<std::sync::atomic::AtomicBool>,
+    events: tokio::sync::mpsc::UnboundedSender<Value>,
+}
+
+impl Fake {
+    #[allow(clippy::result_large_err)] // tungstenite's callback fixes the error type.
+    fn serve(config: Vec<Binding>, unbound: &'static [&'static str], modes: Vec<Mode>) -> Self {
+        use futures_util::{SinkExt, StreamExt};
+        use std::sync::atomic::Ordering;
+        use tokio_tungstenite::tungstenite::{Message, handshake::server::Response};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let (events, mut receiver) = tokio::sync::mpsc::unbounded_channel::<Value>();
+        let fake = Self {
+            endpoint: format!("http://{}", listener.local_addr().unwrap()),
+            hash: Arc::new(std::sync::Mutex::new("h1".into())),
+            hold: Default::default(),
+            events,
+        };
+        let (hash, hold) = (fake.hash.clone(), fake.hold.clone());
+        let answer = move |asked: &Value, hash: &str| {
+            let mut reply = KeymapResponse {
+                bindings: config.clone(),
+                modes: modes.clone(),
+                ..Default::default()
+            };
+            let layers = |name: &str| -> Vec<rexrs::api::client::KeymapDefault> {
+                serde_json::from_value(asked[name].clone()).unwrap_or_default()
+            };
+            let (defaults, overrides) = (layers("defaults"), layers("overrides"));
+            for layer in overrides.iter().rev().chain(defaults.iter().rev()) {
+                for binding in layer.bindings.iter().rev() {
+                    let default = layer.name == "linux";
+                    if !(default && unbound.contains(&binding.keys.join(" ").as_str())) {
+                        reply.bindings.push(from(binding.clone(), &layer.name));
+                    }
+                }
+            }
+            reply.config.hash = hash.into();
+            reply.config.instance_id = "fake".into();
+            reply
+        };
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async move {
+                let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+                let Ok((tcp, _)) = listener.accept().await else {
+                    return;
+                };
+                let mut ws =
+                    tokio_tungstenite::accept_hdr_async(tcp, |_: &_, mut response: Response| {
+                        let name = "rex.control.v1".parse().unwrap();
+                        response
+                            .headers_mut()
+                            .insert("Sec-WebSocket-Protocol", name);
+                        Ok(response)
+                    })
+                    .await
+                    .unwrap();
+                let text = |value: Value| Message::Text(value.to_string().into());
+                let _hello = ws.next().await;
+                let welcome = json!({"type": "welcome", "protocol": "rex.control.v1",
+                    "api_revision": 21, "limits": {"max_message_bytes": 65536},
+                    "client": {"id": "client:test", "reconnect_token": "test-token"}});
+                ws.send(text(welcome)).await.unwrap();
+                loop {
+                    tokio::select! {
+                        frame = ws.next() => {
+                            let Some(Ok(Message::Text(frame))) = frame else {
+                                return;
+                            };
+                            let request: Value = serde_json::from_str(&frame).unwrap();
+                            let payload = match request["method"].as_str().unwrap_or_default() {
+                                "session.bootstrap" => {
+                                    json!(rexrs::api::session::BootstrapResponse {
+                                        client_id: "client:test".into(),
+                                        ..Default::default()
+                                    })
+                                }
+                                "client.keymap" => {
+                                    while hold.load(Ordering::SeqCst) {
+                                        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                                    }
+                                    json!(answer(&request["payload"], &hash.lock().unwrap()))
+                                }
+                                _ => json!({}),
+                            };
+                            let reply = json!({"type": "response", "id": request["id"],
+                                "seq": 10, "payload": payload});
+                            if ws.send(text(reply)).await.is_err() {
+                                return;
+                            }
+                        }
+                        Some(event) = receiver.recv() => {
+                            if ws.send(text(event)).await.is_err() {
+                                return;
+                            }
+                        }
+                    }
+                }
+            });
+        });
+        fake
+    }
+
+    /// The server's config changes to one with `hash`; its new keymap is held back or not.
+    fn reload(&self, hash: &str, hold: bool) {
+        self.hold.store(hold, std::sync::atomic::Ordering::SeqCst);
+        *self.hash.lock().unwrap() = hash.into();
+        let changed = json!({"type": "keymap_changed", "payload": {"hash": hash}});
+        let event = json!({"type": "event", "seq": 1, "payload": changed});
+        self.events.send(event).unwrap();
+    }
+
+    fn release(&self) {
+        self.hold.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Give host `index` a real worker connected to `fake`, with the keymap declared as
+/// `spawn_host` declares it.
+fn attach(ws: &mut Workspace, index: usize, fake: &Fake) {
+    let connection = HostConnection::spawn(fake.endpoint.clone(), None, None, None, false, None);
+    let declaration = Box::new(ws.keymap_declaration());
+    connection
+        .commands
+        .send(HostCommand::Keymap(declaration))
+        .unwrap();
+    ws.hosts[index].connection = connection;
+}
+
+/// Wait for host `index`'s worker to publish what `done` looks for, then apply its model as
+/// its wake does.
+fn woken(
+    ws: &mut Workspace,
+    index: usize,
+    what: &str,
+    done: impl Fn(&rex_rune::connection::HostModel) -> bool,
+) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(12);
+    while !done(&ws.hosts[index].connection.model.lock().unwrap()) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for {what}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    ws.sync_host(ws.hosts[index].id, &mut rune::Tx::default());
+}
+
+fn hash_of(model: &rex_rune::connection::HostModel) -> Option<&str> {
+    Some(model.keymap.as_ref()?.reply.config.hash.as_str())
+}
+
+/// Judged plan invariant 2, through the real worker: with the switch off, or with no host on
+/// this user's own socket, a host that reloads its config keeps its old keymap until the new
+/// one arrives, exactly as before this feature.
+#[test]
+fn off_or_without_a_home_host_a_reloading_host_keeps_its_keymap_until_the_new_one() {
+    for no_home in [false, true] {
+        let mut ws = workspace_hosts(2);
+        if !no_home {
+            ws.home.endpoint = ws.settings.hosts[HOME].endpoint.clone();
+            ws.settings.local_rex_config = false;
+        }
+        // devbox's config binds Ctrl G to the sidebar and unbinds the default key for it.
+        let fake = Fake::serve(
+            vec![from(
+                Binding::new(["ctrl+g"], "client.sidebar.toggle"),
+                "init.lua:1",
+            )],
+            &["ctrl+shift+b"],
+            Vec::new(),
+        );
+        attach(&mut ws, HOST, &fake);
+        woken(&mut ws, HOST, "devbox's keymap", |m| {
+            m.connected && m.keymap.is_some()
+        });
+        let revision = ws.hosts[HOST].model.keymap_revision;
+        let mut rt = runtime(ws);
+        settle(&mut rt);
+        let toggles = |rt: &mut Runtime<Workspace>, default: bool| {
+            let before = rt.state.sidebar.is_open();
+            if default {
+                ctrl_shift(rt, 'b');
+            } else {
+                ctrl(rt, Code::KeyG, 'g');
+            }
+            rt.frame(1. / 60.);
+            rt.state.sidebar.is_open() != before
+        };
+        assert!(toggles(&mut rt, false), "the host's binding");
+        assert!(!toggles(&mut rt, true), "the host's unbinding");
+
+        // The host's config changes and its new keymap is slow to arrive.
+        fake.reload("h2", true);
+        rt.update(|s, _| woken(s, HOST, "the reload", |m| m.keymap_refreshing));
+        let model = &rt.state.hosts[HOST].model;
+        assert_eq!(hash_of(model), Some("h1"), "no_home: {no_home}");
+        assert_eq!(model.keymap_revision, revision);
+        assert_eq!(rt.state.keymap_for(HOST).layer, Layer::Own);
+        assert!(toggles(&mut rt, false), "the old binding still applies");
+        assert!(!toggles(&mut rt, true), "and so does the old unbinding");
+        assert_eq!(
+            rt.state
+                .shortcut_detail("client.sidebar.toggle", &Value::Null),
+            "Ctrl G"
+        );
+
+        fake.release();
+        rt.update(|s, _| {
+            woken(s, HOST, "the new keymap", |m| {
+                !m.keymap_refreshing && hash_of(m) == Some("h2")
+            })
+        });
+        assert!(toggles(&mut rt, false));
+        assert!(!toggles(&mut rt, true));
+    }
+}
+
+/// Round 1 finding A1, through the real worker: when this computer's config is reloaded,
+/// the merged map and a mode entered under it end at the event, while the new keymap is
+/// still on its way, and the host's own keys apply meanwhile.
+#[test]
+fn a_reload_of_this_computers_config_ends_the_merged_map_at_once() {
+    let mut rig = rig();
+    let fake = Fake::serve(
+        home_config(),
+        &[],
+        vec![Mode {
+            name: "resize".into(),
+            exclusive: true,
+            blocked: Vec::new(),
+        }],
+    );
+    let host = host_reply(&rig.ws);
+    answered(&mut rig.ws, HOST, host);
+    attach(&mut rig.ws, HOME, &fake);
+    woken(&mut rig.ws, HOME, "this computer's keymap", |m| {
+        m.keymap.is_some()
+    });
+    woken(&mut rig.ws, HOME, "the merge", |m| !m.merged.is_empty());
+    assert!(matches!(
+        rig.ws.keymap_for(HOST).layer,
+        Layer::Merged { .. }
+    ));
+    let mut rt = runtime(rig.ws);
+    settle(&mut rt);
+    ctrl(&mut rt, Code::KeyR, 'r');
+    rt.frame(1. / 60.);
+    assert_eq!(chip(&rt).as_deref(), Some("resize"));
+
+    fake.reload("h2", true);
+    rt.update(|s, _| {
+        woken(s, HOME, "the reload", |m| {
+            m.keymap_refreshing && m.merged.is_empty()
+        })
+    });
+    rt.frame(1. / 60.);
+    assert_eq!(chip(&rt), None, "the mode ended at the event");
+    assert_eq!(rt.state.keymap_for(HOST).layer, Layer::Own);
+    // This computer's own sessions keep its old keymap until the new one arrives.
+    assert_eq!(hash_of(&rt.state.hosts[HOME].model), Some("h1"));
+    // devbox's own binding has the shared key again meanwhile.
+    ctrl(&mut rt, Code::KeyG, 'g');
+    rt.frame(1. / 60.);
+    assert_eq!(requests(&rig.host)[0].0, "session.zoom_block");
+
+    fake.release();
+    rt.update(|s, _| {
+        woken(s, HOME, "the new merge", |m| {
+            !m.keymap_refreshing && !m.merged.is_empty()
+        })
+    });
+    assert!(matches!(
+        rt.state.keymap_for(HOST).layer,
+        Layer::Merged { .. }
+    ));
+    assert_eq!(hash_of(&rt.state.hosts[HOME].model), Some("h2"));
+}
+
+/// No toast for a host's own shortcut problem while this computer's keymap is on its way:
+/// just connected, or reloading over a merge that was clean and will be again.
+#[test]
+fn a_reloading_or_just_connected_home_holds_back_the_hosts_own_shortcut_problems() {
+    let wake = |ws: &mut Workspace, index: usize| {
+        let model = ws.hosts[index].model.clone();
+        *ws.hosts[index].connection.model.lock().unwrap() = model;
+        ws.sync_host(ws.hosts[index].id, &mut rune::Tx::default());
+    };
+    let toasts = |ws: &Workspace| {
+        let notices = ws.notices.iter();
+        notices
+            .filter(|notice| notice.text.contains("shortcut problem"))
+            .count()
+    };
+    let warning = rexrs::api::client::Diagnostic {
+        severity: "warning".into(),
+        source: Some("settings".into()),
+        message: "nothing is bound to \"ctrl+a c\"".into(),
+        action: None,
+        key: Some("ctrl+a c".into()),
+        mode: None,
+    };
+    let (mut rig, mut off) = (rig(), rig());
+    let (mut host, home) = (host_reply(&rig.ws), home_reply(&rig.ws));
+    host.diagnostics.push(warning.clone());
+
+    // This computer's server is connected and has not answered yet.
+    rig.ws.hosts[HOME].model.connected = true;
+    answered(&mut rig.ws, HOST, host);
+    assert!(rig.ws.merge_pending(HOST));
+    wake(&mut rig.ws, HOST);
+    assert_eq!(toasts(&rig.ws), 0, "this computer's keymap is on its way");
+    // It answers, and the merge comes back clean.
+    answered(&mut rig.ws, HOME, home.clone());
+    wake(&mut rig.ws, HOME);
+    let declaration = declared(&rig.home).pop().expect("one merge");
+    let clean = merged(&declaration, &home, home_config());
+    resolved(&mut rig.ws, &declaration, clean.clone());
+    wake(&mut rig.ws, HOME);
+    wake(&mut rig.ws, HOST);
+    assert_eq!(toasts(&rig.ws), 0);
+
+    // This computer's config is reloaded: its worker drops the merge and marks the base.
+    let reloading = |ws: &mut Workspace| {
+        let model = &mut ws.hosts[HOME].model;
+        model.keymap_refreshing = true;
+        model.merged.clear();
+    };
+    let reloaded = |ws: &mut Workspace, reply: KeymapResponse| {
+        ws.hosts[HOME].model.keymap_refreshing = false;
+        answered(ws, HOME, home.clone());
+        resolved(ws, &declaration, reply);
+    };
+    reloading(&mut rig.ws);
+    wake(&mut rig.ws, HOME);
+    wake(&mut rig.ws, HOST);
+    assert_eq!(rig.ws.keymap_for(HOST).layer, Layer::Own);
+    assert!(rig.ws.merge_pending(HOST));
+    assert_eq!(toasts(&rig.ws), 0, "no toast during the refresh");
+    reloaded(&mut rig.ws, clean);
+    wake(&mut rig.ws, HOME);
+    wake(&mut rig.ws, HOST);
+    assert!(!rig.ws.merge_pending(HOST));
+    assert_eq!(toasts(&rig.ws), 0, "none after a clean merge returns");
+
+    // Reloaded again, and this time the merge itself has a problem: said once.
+    reloading(&mut rig.ws);
+    wake(&mut rig.ws, HOME);
+    wake(&mut rig.ws, HOST);
+    assert_eq!(toasts(&rig.ws), 0);
+    let mut problem = merged(&declaration, &home, home_config());
+    problem.diagnostics.push(warning.clone());
+    reloaded(&mut rig.ws, problem);
+    wake(&mut rig.ws, HOME);
+    wake(&mut rig.ws, HOST);
+    assert_eq!(toasts(&rig.ws), 1);
+
+    // With the switch off the host's own warning is the keymap's, and is not held back.
+    off.ws.settings.local_rex_config = false;
+    off.ws.hosts[HOME].model.connected = true;
+    let mut host = host_reply(&off.ws);
+    host.diagnostics.push(warning);
+    answered(&mut off.ws, HOST, host);
+    assert!(!off.ws.merge_pending(HOST));
+    wake(&mut off.ws, HOST);
+    assert_eq!(toasts(&off.ws), 1);
 }

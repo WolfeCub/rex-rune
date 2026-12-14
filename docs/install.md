@@ -125,6 +125,12 @@ sha256sum --ignore-missing -c SHA256SUMS
 # Debian/Ubuntu: install the one .deb matching your architecture.
 sudo apt install ./rex-rune_X.Y.Z_amd64.deb
 
+# Fedora: keep only the one .rpm matching your architecture in this directory.
+sudo dnf install ./rex-rune-*.rpm
+
+# openSUSE: use the one verified .rpm matching your architecture.
+sudo zypper install --allow-unsigned-rpm ./rex-rune-*.rpm
+
 # Or extract the matching rex-rune tarball and install for your user (no root).
 tar -xzf rex-rune-X.Y.Z-x86_64-linux-gnu.tar.gz
 cd rex-rune-X.Y.Z-x86_64-linux-gnu
@@ -134,15 +140,21 @@ bash install.sh
 The tarball installs into `~/.local/bin` with a desktop launcher and icons,
 independently of any source checkout. It needs `desktop-file-utils`; uninstall
 with `bash scripts/install-desktop.sh --uninstall`. Uninstall a `.deb` with
-`sudo apt remove rex-rune`. Neither removes preferences or changes Rex servers.
-Avoid mixing both installation methods: a user installation can shadow
+`sudo apt remove rex-rune` or an RPM with `sudo dnf remove rex-rune` on Fedora
+and `sudo zypper remove rex-rune` on openSUSE. Removal preserves preferences and
+leaves Rex servers running. Avoid mixing installation methods: a user installation can shadow
 `/usr/bin/rex-rune`.
+
+RPMs are available in releases after v0.20.1. The files have no embedded RPM
+signature. Verify the signed `SHA256SUMS` first; GitHub build provenance is
+also available for each RPM. On openSUSE, use Zypper with `--allow-unsigned-rpm`
+for the verified local file.
 
 Prebuilt packages are built on Ubuntu 24.04 and require **glibc 2.39+**. They are
 dynamically linked, not self-contained AppImages. Install your distribution's
 graphics drivers, fontconfig (including `fc-match`), xkbcommon, Wayland/X11,
-EGL/OpenGL/Vulkan libraries, CA certificates and `xdg-utils`. On Debian/Ubuntu
-the `.deb` declares these dependencies. Rust and Zig are **not** needed to run a
+EGL/OpenGL/Vulkan libraries, CA certificates and `xdg-utils`. The `.deb` and `.rpm`
+declare the runtime library dependencies. Rust and Zig are **not** needed to run a
 binary. A running Rex server that supports an API revision from 0 through 41 is required.
 
 ## Verify a download
@@ -229,7 +241,7 @@ hours; source builds never check automatically. A verified newer release offers
 **What's new**, **Updates…** and **Dismiss for this version**, with guidance for
 the detected channel: pacman (including **Update now** where the package carries
 the helper), user-writable install.sh/tarball installs (**Update now** with
-**Copy command**), `.deb` and Nix. Turn checks off in Settings → Updates
+**Copy command**), `.deb`, `.rpm` and Nix. Turn checks off in Settings → Updates
 (`updates.check`) or with `REX_RUNE_NO_UPDATE_CHECK=1`, or check on demand with
 **Check now** or `rex-rune --check-update`; background failures are silent.
 Installer updates verify the signed tarball, replace files with rollback and
@@ -241,14 +253,16 @@ Uninstalling does not remove preferences or change any Rex server:
 
 - `install.sh --uninstall` removes the user install and keeps preferences.
 - `sudo apt remove rex-rune` removes the `.deb`.
+- `sudo dnf remove rex-rune` (Fedora) or `sudo zypper remove rex-rune` (openSUSE) removes the RPM.
 - `sudo pacman -R rex-rune-bin` removes the package.
 
 ## Releases, package builds and signatures
 
-[docs/releases.md](releases.md) documents the release workflow, its eight
+[docs/releases.md](releases.md) documents the release workflow, its ten
 packages, attestations, signing keys, manual/offline signing and recovery.
 The [install-script review](install-script-review.md) records the independent
 supply-chain review and the findings applied to the installer.
 
 Packaging includes the Nix flake, Linux tarballs, Debian/Ubuntu packages and the
-pacman package. RPM, Flatpak and AUR packages are not provided.
+pacman package. RPM packages are provided for Fedora and openSUSE. Flatpak and
+AUR packages are not provided.

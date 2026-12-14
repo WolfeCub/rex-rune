@@ -1049,6 +1049,9 @@ impl Workspace {
                 } else if queued.action.action == super::commands::CLOSE_SESSION {
                     "Returned client action skipped: only the person at this computer can close a session."
                 } else if matches!(queued.action.action.as_str(),
+                    super::actions::MOVE_TAB_PREVIOUS | super::actions::MOVE_TAB_NEXT) {
+                    "Returned client action skipped: only the person at this computer can move a tab between sessions."
+                } else if matches!(queued.action.action.as_str(),
                     super::slots::SPLIT_RIGHT | super::slots::SPLIT_DOWN | super::slots::CLOSE_SPLIT
                         | super::slots::SWAP_SLOTS | super::slots::EQUALIZE_SPLITS) {
                     "Returned client action skipped: only the person at this computer can rearrange workspace splits."

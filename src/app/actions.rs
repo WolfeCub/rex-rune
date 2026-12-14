@@ -8,6 +8,8 @@ use serde_json::{Value, json};
 pub const SEARCH: &str = "client.search";
 pub const SELECT_SESSION: &str = "session.select";
 pub const MUTE_TAB: &str = "client.tab.mute";
+pub const MOVE_TAB_PREVIOUS: &str = "client.tab.move_to_previous_session";
+pub const MOVE_TAB_NEXT: &str = "client.tab.move_to_next_session";
 pub const OPEN_URL: &str = "client.url.open";
 pub const NEXT_GLOBAL: &str = "client.tab.next_global";
 pub const PREVIOUS_GLOBAL: &str = "client.tab.previous_global";
@@ -95,6 +97,8 @@ enum Handler {
     FindNext,
     FindPrevious,
     MoveTab,
+    MoveTabPrevious,
+    MoveTabNext,
     MuteTab,
     CloseOtherTabs,
     FocusNextPane,
@@ -200,6 +204,8 @@ specs! {
     super::find::NEXT => FindNext,
     super::find::PREVIOUS => FindPrevious,
     "client.tab.move" => MoveTab,
+    MOVE_TAB_PREVIOUS => MoveTabPrevious,
+    MOVE_TAB_NEXT => MoveTabNext,
     MUTE_TAB => MuteTab,
     "client.tab.close_others" => CloseOtherTabs,
     super::splits::FOCUS_NEXT => FocusNextPane,
@@ -335,6 +341,9 @@ impl Spec {
             CloseLayer => Remote::Never("Use rex api call session.close_layer instead."),
             CloseTab | CloseOtherTabs => Remote::Never("Use rex window close instead."),
             MoveTab => Remote::Never("Use rex window move instead."),
+            MoveTabPrevious | MoveTabNext => {
+                Remote::Never("Only a person here can move a tab between sessions.")
+            }
             MuteTab => Remote::TabState,
             RenameTab => Remote::Never("Use rex window rename instead."),
             RenameSession => Remote::Never("Use rex session rename instead."),
@@ -414,6 +423,8 @@ impl Spec {
                 | Handler::PairDevice
                 | Handler::StopServer
                 | Handler::CloseSession
+                | Handler::MoveTabPrevious
+                | Handler::MoveTabNext
                 | Handler::UndoClose
                 | Handler::FocusHistoryReverse
                 | Handler::WorkspaceSplitRight
@@ -581,6 +592,8 @@ impl Spec {
             Handler::FindNext => "Find next",
             Handler::FindPrevious => "Find previous",
             Handler::MoveTab => "Move tab",
+            Handler::MoveTabPrevious => "Move tab to previous session",
+            Handler::MoveTabNext => "Move tab to next session",
             Handler::MuteTab => "Mute or unmute tab",
             Handler::CloseOtherTabs => "Close other tabs",
             Handler::FocusNextPane => "Focus next pane",
@@ -661,6 +674,8 @@ impl Spec {
             | Handler::ClosePane
             | Handler::UndoClose
             | Handler::MoveTab
+            | Handler::MoveTabPrevious
+            | Handler::MoveTabNext
             | Handler::MuteTab
             | Handler::CloseOtherTabs
             | Handler::CloseSession => "Create and close",
@@ -1094,6 +1109,8 @@ pub fn run(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) -> bool {
                 s.set_tab_muted(&target, muted);
             }
         }
+        Handler::MoveTabPrevious => s.transfer_tab(-1),
+        Handler::MoveTabNext => s.transfer_tab(1),
         Handler::MoveTab | Handler::CloseOtherTabs => {
             use super::tabs::TabAction;
             let action = match spec.handler {

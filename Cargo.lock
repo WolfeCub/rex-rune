@@ -3095,6 +3095,7 @@ dependencies = [
  "unicode-segmentation",
  "ureq",
  "url",
+ "x11rb",
  "zbus 6.1.0",
 ]
 

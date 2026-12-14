@@ -583,6 +583,32 @@ impl Term {
         }
     }
 
+    /// Whether this pane, while it has the keyboard, draws a cursor that may blink: its
+    /// program's own cursor, unless the program asked for a steady one and `forced` (Force
+    /// style) does not overrule it. Not copy mode's cursor, not a cursor the program hid or
+    /// one scrolled out of view, not one beyond this pane's edge (a wider terminal another
+    /// client sizes), and not while the find field has the keys.
+    pub fn cursor_may_blink(&self, forced: bool, cell: (f32, f32)) -> bool {
+        !self.search.as_ref().is_some_and(|edit| edit.focused)
+            && self.display_frame().is_some_and(|frame| {
+                let rows = self.visible_rows(cell);
+                let start = frame.display_row_start(rows);
+                let drawn = frame.cursor.is_some_and(|(x, y)| {
+                    usize::from(x) < self.visible_cols(cell)
+                        && (start..start + rows).contains(&usize::from(y))
+                });
+                frame.copy.is_none() && drawn && (forced || !frame.cursor_steady)
+            })
+    }
+
+    /// Where the cursor is and what its row holds. A change to either is activity at the
+    /// cursor, which a blinking cursor is drawn for at once.
+    pub fn cursor_mark(&self) -> Option<((u16, u16), u64)> {
+        let frame = self.frame.as_ref()?;
+        let at = frame.cursor?;
+        Some((at, *frame.row_hashes.get(usize::from(at.1))?))
+    }
+
     /// When this pane stops waiting for a frame at its size and draws anyway, while it waits.
     pub fn draws_anyway_at(&self) -> Option<Instant> {
         self.initial_size.deadline()
@@ -1856,6 +1882,9 @@ pub struct GridLook {
     /// The shape the pane with the keyboard draws whatever its program asked for (Force
     /// style); none draws the frame's own.
     pub cursor_force: Option<CursorShape>,
+    /// The off half of a blink: the program's cursor and the character on it are left out of
+    /// this frame. Copy mode's cursor and the input method's anchor are not.
+    pub blink_off: bool,
     /// The terminal owns the input method when this is set, even without a visible cursor.
     pub ime: Option<rune::OptionAsAlt>,
     pub colors: TermColors,
@@ -2219,6 +2248,7 @@ pub fn grid(key: &str, term: &Term, m: &Metrics, look: GridLook) -> El {
         && let Some(cursor_look) = look.cursor
         && (y as usize) >= start
         && (y as usize) < start + visible
+        && !look.blink_off
     {
         let (px, py) = (x as f32 * cw, (y as usize - start) as f32 * ch);
         let cell = echo_overlay
@@ -2447,6 +2477,7 @@ mod tests {
             let look = GridLook {
                 cursor: None,
                 cursor_force: None,
+                blink_off: false,
                 ime: None,
                 colors: TermColors::default(),
             };
@@ -2817,6 +2848,7 @@ mod tests {
         let look = GridLook {
             cursor: None,
             cursor_force: None,
+            blink_off: false,
             ime: None,
             colors: TermColors::default(),
         };
@@ -3082,6 +3114,7 @@ mod tests {
             let look = GridLook {
                 cursor: None,
                 cursor_force: None,
+                blink_off: false,
                 ime: None,
                 colors: TermColors::default(),
             };
@@ -3236,6 +3269,7 @@ mod tests {
             let look = GridLook {
                 cursor: None,
                 cursor_force: None,
+                blink_off: false,
                 ime: None,
                 colors: TermColors::default(),
             };
@@ -3332,6 +3366,108 @@ mod tests {
                         panel_text.len() >= 5 && panel_text.iter().all(|&f| f == premul(PANEL_FG)),
                         "{case}: panel text {panel_text:?}"
                     );
+                }
+            }
+        }
+    }
+
+    /// A blink is the cursor there or not there. On the frame a phase changes, and the one
+    /// after, a block cursor and the character on it are whole or absent: never a faded
+    /// cursor, and never the character in a colour between its own and the cursor's text
+    /// (the #242 class), with or without reduced motion and whatever holds the grid.
+    #[test]
+    fn a_blink_lands_in_one_frame_without_a_fade_or_a_borrowed_colour() {
+        use rex_rune::connection::{Connection, TerminalSender};
+        const TEXT: u32 = 0xf0c060;
+        const CURSOR: u32 = 0x40d0a0;
+        struct State {
+            term: Term,
+            off: bool,
+            bare: bool,
+        }
+        let view = |s: &State, _: &mut Cx<State>| {
+            let look = GridLook {
+                cursor: Some(CursorLook::Block),
+                cursor_force: None,
+                blink_off: s.off,
+                ime: None,
+                colors: TermColors::default(),
+            };
+            let holder = el().w_full().h_full();
+            let holder = if s.bare {
+                holder
+            } else {
+                holder.instant_changes().motion(crate::app::theme::STILL)
+            };
+            holder.child(grid("g", &s.term, &clipped_metrics(), look))
+        };
+        let premul = |c: u32| rgb(c).premul_srgb(1.);
+        for bare in [false, true] {
+            for reduced in [false, true] {
+                let mut terminal = ghostty_vt::Terminal::new(ghostty_vt::TerminalOptions {
+                    cols: 20,
+                    rows: 1,
+                    ..Default::default()
+                })
+                .unwrap();
+                // Coloured text with the cursor on its third letter, in its own colour.
+                terminal.vt_write(b"\x1b]12;#40d0a0\x07\x1b[38;2;240;192;96mabcde\x1b[1;3H");
+                let frame = rex_rune::terminal::Renderer::new()
+                    .unwrap()
+                    .frame(&terminal)
+                    .unwrap();
+                assert_eq!((frame.cursor, frame.cursor_color), (Some((2, 0)), CURSOR));
+                let body = TermColors::default().body(frame.bg, frame.bg_from_program);
+                let mut term = Term::new(Connection {
+                    model: Default::default(),
+                    commands: TerminalSender::new(flume::unbounded().0, "s".into(), "b".into()),
+                    wake: flume::unbounded().1,
+                });
+                term.frame = Some(Arc::new(frame));
+                term.rect = [0., 0., 200., clipped_metrics().cell.1];
+                let mut rt = crate::app::fonts::test_runtime(
+                    State {
+                        term,
+                        off: false,
+                        bare,
+                    },
+                    view,
+                    (200., 20.),
+                    Env::default(),
+                );
+                rt.set_system_reduced_motion(reduced);
+                rt.frame(1. / 60.);
+                rt.frame(1.);
+                for off in [true, false, true, false] {
+                    rt.update(|s, _| s.off = off);
+                    for dt in [0., 1. / 60.] {
+                        rt.frame(dt);
+                        let case = format!("bare {bare}, reduced {reduced}, off {off}, dt {dt}");
+                        let fills = |glyphs: bool| -> Vec<[f32; 4]> {
+                            rt.instances
+                                .iter()
+                                .filter(|q| rune::compose::is_glyph(q) == glyphs)
+                                .map(|q| q.fill)
+                                .collect()
+                        };
+                        let shapes = fills(false);
+                        assert!(
+                            shapes.iter().all(|&f| f == premul(CURSOR)),
+                            "{case}: nothing drawn but a whole cursor: {shapes:?}"
+                        );
+                        assert_eq!(shapes.len(), usize::from(!off), "{case}");
+                        let inks = fills(true);
+                        assert!(
+                            inks.iter()
+                                .all(|&f| f == premul(TEXT) || (!off && f == premul(body))),
+                            "{case}: text in its colour, or the cursor's text: {inks:?}"
+                        );
+                        assert_eq!(
+                            inks.iter().filter(|&&f| f == premul(body)).count(),
+                            usize::from(!off),
+                            "{case}: the character on the cursor"
+                        );
+                    }
                 }
             }
         }
@@ -3441,6 +3577,7 @@ mod tests {
             let look = GridLook {
                 cursor: Some(CursorLook::Block),
                 cursor_force: None,
+                blink_off: false,
                 ime: None,
                 colors: s.colors,
             };
@@ -3542,6 +3679,7 @@ mod tests {
             let look = GridLook {
                 cursor: s.cursor,
                 cursor_force: None,
+                blink_off: false,
                 ime: s.ime.then_some(rune::OptionAsAlt::None),
                 colors: TermColors::default(),
             };

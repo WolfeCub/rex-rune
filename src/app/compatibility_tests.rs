@@ -300,6 +300,8 @@ fn rename_close_others_and_move_to_tab_use_existing_pane_and_confirmation_paths(
 fn reload_reads_local_overrides_and_requests_the_active_hosts_lua_reload_without_a_session() {
     let mut ws = workspace();
     let rx = capture_host(&mut ws, 0);
+    ws.hosts[0].model.connected = true;
+    ws.hosts[0].model.connection_epoch = 7;
     let path = rex_rune::settings::shortcuts::Shortcuts::path(&ws.settings_path);
     std::fs::write(
         &path,
@@ -314,19 +316,16 @@ fn reload_reads_local_overrides_and_requests_the_active_hosts_lua_reload_without
             .iter()
             .any(|b| b.binding.action == "client.config.reload")
     );
+    // One reload, on the connection on screen; the worker sends the same
+    // `server.config_reload` with no session as ever (`connection::tests`).
     let calls: Vec<_> = rx
         .try_iter()
-        .filter_map(|c| match c {
-            HostCommand::Request { method, payload } => Some((method, payload)),
-            _ => None,
-        })
+        .filter(|c| !matches!(c, HostCommand::Keymap(_)))
         .collect();
-    assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0].0, "server.config_reload");
-    assert_eq!(
-        calls[0].1,
-        json!({}),
-        "server method must not acquire a session_id"
+    assert!(
+        matches!(calls[..], [HostCommand::ReloadConfig { epoch: 7 }]),
+        "{} commands",
+        calls.len()
     );
     std::fs::remove_file(path).ok();
     std::fs::remove_file(&ws.settings_path).ok();

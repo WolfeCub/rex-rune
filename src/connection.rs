@@ -606,6 +606,63 @@ pub const ACTION_NOT_ALIGNED: &str =
 /// What the person is told when the server took a stop request.
 const STOP_ACCEPTED: &str = "Server stop accepted. Rex Rune will not start it again.";
 
+/// How a person's Reload config ([`HostCommand::ReloadConfig`]) ended. The worker does not
+/// know whose server it is; the UI names it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ConfigReload {
+    /// The server answered. Rex answers a config with mistakes this way too, with what it
+    /// found: an error is a part it skipped, and a file that did not load at all leaves the
+    /// last config that loaded in use. Each problem is "source: message", as shown to a
+    /// person, at most [`MAX_RELOAD_PROBLEMS`] of each kind.
+    Reloaded {
+        errors: Vec<String>,
+        warnings: Vec<String>,
+        /// How many problems there were in all, kept or not.
+        count: usize,
+    },
+    /// The server answered with an error, as shown to a person.
+    Refused(String),
+    /// Not sent: the connection it was asked on had ended.
+    NotSent,
+    /// Sent, but the connection dropped before the reply, so it may have run.
+    Lost,
+}
+
+/// How many of a reload's problems of one kind are kept for the notice.
+pub const MAX_RELOAD_PROBLEMS: usize = 4;
+
+impl ConfigReload {
+    /// What a `server.config_reload` reply says. A reply without `diagnostics` (or one this
+    /// client cannot read) has none: the call itself succeeded.
+    pub fn reloaded(reply: &Value) -> Self {
+        let found: Vec<rexrs::api::server::Diagnostic> = reply
+            .get("diagnostics")
+            .and_then(|d| serde_json::from_value(d.clone()).ok())
+            .unwrap_or_default();
+        let (mut errors, mut warnings) = (Vec::new(), Vec::new());
+        for problem in &found {
+            let words = crate::download::display_text(&match &problem.source {
+                Some(source) => format!("{source}: {}", problem.message),
+                None => problem.message.clone(),
+            });
+            // Rex says to show a severity this client does not know as a warning.
+            let kind = if problem.severity == "error" {
+                &mut errors
+            } else {
+                &mut warnings
+            };
+            if kind.len() < MAX_RELOAD_PROBLEMS {
+                kind.push(words);
+            }
+        }
+        Self::Reloaded {
+            errors,
+            warnings,
+            count: found.len(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct VisibleWindow {
     pub session: String,
@@ -660,6 +717,9 @@ pub struct HostModel {
     pub connection_epoch: u64,
     /// Last explicit stop outcome, kept on Server settings as well as in the host notice.
     pub server_stop_result: Option<String>,
+    /// How each Reload config sent to this host ended, oldest first, until the UI takes
+    /// them and names the server in its notices.
+    pub config_reloads: Vec<ConfigReload>,
     /// A built-in Tailscale change is waiting for Rex on this connection; see [`tailscale`].
     pub tailscale_in_flight: bool,
     /// The last built-in Tailscale change's outcome on this connection, for Server settings.
@@ -1134,6 +1194,12 @@ pub enum HostCommand {
     },
     /// A person's confirmed, single attempt on this connection only. Never replayed.
     StopServer {
+        epoch: u64,
+    },
+    /// A person's Reload config for this host's server, on this connection only: the same
+    /// `server.config_reload` as ever, sent once and never retried. Its outcome is
+    /// [`HostModel::config_reload`].
+    ReloadConfig {
         epoch: u64,
     },
     /// A person's built-in Tailscale change on this connection only: one at a time, never
@@ -3931,6 +3997,37 @@ async fn run_host(
                             }
                             continue;
                         }
+                        if let HostCommand::ReloadConfig { epoch } = command {
+                            if epoch != shared.model.lock().expect("host model").connection_epoch {
+                                shared.update(|m| m.config_reloads.push(ConfigReload::NotSent));
+                                continue;
+                            }
+                            // The request Reload config has always sent, with no session: one
+                            // attempt. Its outcome is the only word of it; a dropped connection
+                            // is said there too, not again as this host's notice.
+                            match request(&mut control, "server.config_reload", json!({})).await {
+                                Ok(reply) => {
+                                    after_request(&mut control, shared, &mut workers, &mut state, &mut sweep, None).await?;
+                                    shared.update(|m| m.config_reloads.push(ConfigReload::reloaded(&reply)));
+                                }
+                                Err(error) => {
+                                    let api = error.downcast_ref::<rexrs::Error>().and_then(|e| e.api());
+                                    let Some(api) = api else {
+                                        shared.update(|m| m.config_reloads.push(ConfigReload::Lost));
+                                        return Err(error);
+                                    };
+                                    let message = crate::download::display_text(&api.to_string());
+                                    shared.update(|m| m.config_reloads.push(ConfigReload::Refused(message)));
+                                }
+                            }
+                            // What every other request's answer leads to, as before.
+                            ports::reconcile_selected(shared, &mut state);
+                            program_resume::reconcile_selected(shared, &mut state);
+                            state.prune(&shared.model.lock().expect("host model"));
+                            reconcile(&endpoint, shared, &sender, &mut workers, &state, false);
+                            metadata_due = true;
+                            continue;
+                        }
                         if let HostCommand::Tailscale { epoch, action } = command {
                             tailscale_change.start(&mut control, shared, epoch, action).await?;
                             continue;
@@ -4345,6 +4442,9 @@ async fn run_host(
                     m.server_stop_result = m.notice.clone();
                 }),
                 HostCommand::Tailscale { .. } => tailscale::reject(shared, in_backoff),
+                HostCommand::ReloadConfig { .. } => {
+                    shared.update(|m| m.config_reloads.push(ConfigReload::NotSent));
+                }
                 HostCommand::ResizeLayer { .. } => shared.update(|m| {
                     m.notice = Some(crate::layers::Blocked::NotConnected.sentence());
                 }),
@@ -5550,6 +5650,7 @@ async fn handle_command(
         | HostCommand::SshAgent { .. }
         | HostCommand::Shutdown
         | HostCommand::StopServer { .. }
+        | HostCommand::ReloadConfig { .. }
         | HostCommand::Tailscale { .. }
         | HostCommand::ResizeLayer { .. }
         | HostCommand::PrefetchViews(_)

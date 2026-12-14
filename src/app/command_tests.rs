@@ -12,7 +12,8 @@ use serde_json::{Value, json};
 
 /// Every row Commands lists for `fixture()`, in order. A row leaving this list is a command
 /// someone can no longer reach: remove its id here only on purpose. `host.start_server`,
-/// `host.check_key`, `host.install_rex` and `app.update` are listed only while they apply.
+/// `host.check_key`, `host.install_rex`, `app.update`, `app.config_reload_home` and
+/// `app.config_path_home` are listed only while they apply.
 const IDS: &[&str] = &[
     "session.switch",
     "client.activity",
@@ -497,7 +498,7 @@ fn an_abbreviation_finds_its_command_first_and_lights_its_letters() {
         ("zmp", "Zoom pane", &["Z", "m", "p"]),
         ("clpt", "Close pane or tab…", &["Cl", "p", "t"]),
         ("cpid", "Copy pane ID", &["C", "p", "ID"]),
-        ("rconf", "Reload config", &["R", "conf"]),
+        ("rconf", "Reload test-0's Rex config", &["R", "conf"]),
         ("sbar", "Show sidebar", &["S", "bar"]),
         ("fscr", "Enter full screen", &["f", "scr"]),
     ] {
@@ -1523,7 +1524,12 @@ fn the_hosts_own_actions_are_listed_after_its_commands() {
     // Found by the server's own keywords and category, and by the action's name.
     for query in ["layouts", "tests", "dev_layout"] {
         search(&mut ws, query);
-        assert_eq!(labels(&ws), ["Dev layout"], "{query}");
+        // Reload and Copy config name test-0, so its name finds them too.
+        let found: Vec<_> = labels(&ws)
+            .into_iter()
+            .filter(|label| !label.contains("test-0's"))
+            .collect();
+        assert_eq!(found, ["Dev layout"], "{query}");
     }
 
     // Another host's actions are not this one's.

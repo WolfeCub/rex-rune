@@ -319,6 +319,38 @@ sent once and never retried; a call is made once; an answer that arrives after e
 connection changed is dropped. Nothing is started, stopped or created on either server
 by this, other than what the action itself asks for.
 
+#### Reload and Copy for both servers
+
+Commands has **Reload config** and **Copy config file path** for the server of the
+session on screen, named for it ("Reload devbox's Rex config", "Copy devbox's config file
+path"; "this computer's" when that server is this computer's). While the switch below is
+on and the session is on another host (one that does not run as the same machine and
+account, which reads the same files), it also has **Reload this computer's Rex config**
+and **Copy this computer's config file path**, which act on this computer's server and no
+other. Both stay listed while that server is not running, disabled with the reason; Copy
+is also disabled until the server has sent its keymap, which carries the path. A host
+whose name could pass for this computer's is named in quotes ("Reload “This computer”'s
+Rex config"). A key bound to `client.config.reload` or `client.config.copy_path` always
+acts on the session's host, whichever config the binding comes from; this computer's
+rows have no action, so no key can be recorded for them.
+
+Each row acts only on the server and connection it was listed for. If the host on screen
+or that connection changes while Commands is open (a move to another host that fails and
+comes back, a reconnect), the row is refused and nothing is sent; it is never run on
+another server.
+
+Reload sends the server the same `server.config_reload` request Reload config always
+sent, on that server's own connection, once: the server reads its config again and
+restarts nothing. If the connection it was asked on has ended by the time it is sent,
+it is not sent; nothing is retried. Rex answers a config with mistakes with success and
+a list of problems: an error is a part it skipped, and a file that does not load at all
+leaves the last config that loaded in use. Rex Rune then says the config has errors (or
+warnings) and shows the first one, never that it reloaded cleanly. Copy copies only the
+path the server reported with its keymap; Rex Rune never reads or opens the file. Each
+leaves one notice that names the server ("Reloaded this computer's Rex config.", "Could
+not reload devbox's Rex config: …", "devbox's Rex config has errors (init.lua:3: …)"),
+and Settings → Shortcuts → Files lists each config file under its owner's name.
+
 Turn it off with **Use this computer's Rex config in every session** in Settings →
 Shortcuts (on by default; `"local_rex_config": false` in workspace.json). Off, every
 request Rex Rune sends is what it sent before this feature. The switch is disabled,
@@ -341,7 +373,7 @@ allowed set below is unchanged.
 
 | Status | Actions / behavior |
 | --- | --- |
-| Supported | `client.config.reload` rereads local shortcut overrides and requests `server.config_reload` on the active host (its `init.lua`, not a server restart). Rex permits reload only over a local Unix socket or SSH-forwarded socket; HTTPS/Tailscale hosts return an error notice. `client.config.copy_path` copies that host's reported config path. |
+| Supported | `client.config.reload` (Reload the host's Rex config) rereads local shortcut overrides and requests `server.config_reload` on the session's host (its `init.lua`, not a server restart), whichever config the key came from. Rex permits reload only over a local Unix socket or SSH-forwarded socket; HTTPS/Tailscale hosts return an error notice. `client.config.copy_path` copies that host's reported config path. Commands names the host in both rows, and in the notice each leaves; this computer's server has its own rows ([above](#reload-and-copy-for-both-servers)). |
 | Supported | `pane.resize` takes `direction` (`left/right/up/down`) and optional positive numeric `amount` (percentage points of the split, default 5). It moves the next border from server geometry, clamped like a divider drag. `pane.balance` evenly distributes branches along each same-direction split chain; `pane.move` swaps with the neighbour in `direction`. |
 | Supported | `pane.rename`, `pane.close_others` (confirmation), `pane.move_to_tab` (picker for another tab in the same session; optional `window_id`). No program is restarted by a move. |
 | Supported | `session.close/next/previous/refresh`; `client.host.switch/add/remove`; `client.tab.close_others` and `client.tab.move` (`direction`: `left/right` or `backward/forward`). |

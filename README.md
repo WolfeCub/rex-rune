@@ -121,7 +121,9 @@ client, launcher and icons, never the `rex` server.
   and multi-key sequences. The shortcuts, modes and [custom
   actions](docs/shortcuts.md#this-computers-rex-config-in-every-session) of this
   computer's own Rex config also apply to sessions on other hosts while its server
-  is running. Commands lists actions and finds them by name or by
+  is running, and Commands can [reload either server's
+  config](docs/shortcuts.md#reload-and-copy-for-both-servers) or copy its path, naming
+  which. Commands lists actions and finds them by name or by
   abbreviation (`splr` for Split right), lighting the matched letters; the
   switcher, theme, font, host, move-pane and Add host lists and Settings search
   do the same. Rex action compatibility is a focused subset, not yet full Mac

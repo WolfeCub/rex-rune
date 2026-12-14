@@ -168,7 +168,9 @@ class SelectionTests(unittest.TestCase):
 
 
 def main():
-    unittest.main(module=__name__, argv=['selection'], exit=False, verbosity=1)
+    tests = unittest.main(module=__name__, argv=['selection'], exit=False, verbosity=1)
+    if not tests.result.wasSuccessful():
+        raise SystemExit(1)
     with tempfile.TemporaryDirectory(prefix='rex-arch-test-') as temp:
         root = Path(temp); root.chmod(0o755)
         keys = root / 'keys'; keys.mkdir()

@@ -58,7 +58,8 @@ if rpm -q rex-rune; then
     echo 'rex-rune is still installed' >&2
     exit 1
 fi
-test ! -e /usr/bin/rex-rune && test ! -L /usr/bin/rex-linux
+test ! -e /usr/bin/rex-rune
+test ! -L /usr/bin/rex-linux
 test ! -e /usr/share/applications/dev.shuv.rex-rune.desktop
 test ! -e /usr/share/rex-rune/channel
 echo "$distro: install, version, payload and removal passed"

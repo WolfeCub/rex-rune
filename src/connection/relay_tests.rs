@@ -785,6 +785,8 @@ async fn stale_epochs_send_nothing_and_a_stray_call_is_refused_at_once() {
 /// open and never reads it again, then serves the client's next connection as usual. Its
 /// sockets take a small receive buffer and its welcome allows messages far larger than the
 /// buffers on both ends, so one big request cannot finish writing while it is stalled.
+/// Unix only, as its one test is (see there).
+#[cfg(unix)]
 struct Stalling {
     requests: tokio::sync::mpsc::UnboundedReceiver<Value>,
     stall: tokio::sync::mpsc::UnboundedSender<tokio::sync::oneshot::Sender<()>>,
@@ -792,6 +794,7 @@ struct Stalling {
     endpoint: String,
 }
 
+#[cfg(unix)]
 impl Stalling {
     const MAX_MESSAGE_BYTES: usize = 32 << 20;
 
@@ -905,13 +908,20 @@ impl Stalling {
 /// is larger than both ends' socket buffers) ends the host's connection at the call's
 /// deadline, this computer's server gets its answer by then, and the call is never written
 /// again once the host is back.
+///
+/// Unix only: a Windows nonblocking send copies the whole request into the socket's buffer
+/// however large it is, so the write finishes without the host reading and there is no
+/// stall to test there (#403's Windows CI run). Linux and macOS block once the send and
+/// receive buffers are full.
+#[cfg(unix)]
 #[tokio::test]
 async fn a_relayed_write_the_host_never_reads_ends_its_connection_at_the_deadline_and_is_not_replayed()
  {
     const METHOD: &str = "com.superlogical.terminal.write";
     // Far more than the kernel buffers on both ends of a loopback connection (the host's
-    // receive buffer is clamped), and under the home client's 16 MiB frame limit.
-    const DATA_BYTES: usize = 8 << 20;
+    // receive buffer is clamped; macOS grows a send buffer to 4 MiB by default), and under the
+    // home client's 16 MiB frame limit.
+    const DATA_BYTES: usize = 12 << 20;
     let mut home = Fake::start(&["client.action", "client.reply"]).await;
     let mut host = Stalling::start(&[METHOD]).await;
     let home_worker = HostConnection::spawn(home.endpoint.clone(), None, None, None, false, None);

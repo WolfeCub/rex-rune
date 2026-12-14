@@ -20,6 +20,9 @@ import tempfile
 import tomllib
 
 
+PACKAGE_DETAIL = "Unofficial Rune-based client. Requires Rex Server API revision 0 through 41."
+
+
 def run(*args, **kwargs):
     return subprocess.check_output(args, text=True, **kwargs).strip()
 
@@ -132,8 +135,7 @@ def package_rpm(tree, dist, version, arch, epoch):
         "maintainer": "shuv1337 <shuv@shuv.dev>",
         "homepage": "https://github.com/shuv1337/rex-rune",
         "license": "MIT",
-        "description": "Native Linux client for existing Rex terminal servers\n"
-                       "Unofficial Rune-based client. Requires Rex Server API revision 0 through 37.",
+        "description": f"Native Linux client for existing Rex terminal servers\n{PACKAGE_DETAIL}",
         "depends": ["glibc >= 2.39", "fontconfig", "ca-certificates", "xdg-utils", "hicolor-icon-theme"]
                    + [f"{lib}()(64bit)" for lib in sorted(set(linked + runtime))],
         "contents": contents,
@@ -249,7 +251,7 @@ def main():
                 "Replaces: rex-linux\nConflicts: rex-linux\nProvides: rex-linux\n"
                 "Homepage: https://github.com/shuv1337/rex-rune\n"
                 "Description: Native Linux client for existing Rex terminal servers\n"
-                " Unofficial Rune-based client. Requires Rex Server API revision 0 through 37.\n"
+                f" {PACKAGE_DETAIL}\n"
             )
             package = dist / f"rex-rune_{version}_{deb_arch}.deb"
             run("dpkg-deb", "--root-owner-group", "--build", str(deb), str(package), env={**os.environ, "SOURCE_DATE_EPOCH": str(epoch)})

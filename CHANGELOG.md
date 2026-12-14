@@ -6,6 +6,11 @@
 
 - Linux releases include x86_64 and aarch64 RPMs for Fedora and openSUSE, covered by the signed checksums and build attestations. Settings → Updates directs RPM users to their package manager ([#251](https://github.com/shuv1337/rex-rune/issues/251)).
 - Shortcuts, unbindings and key modes from this computer's Rex config now apply to sessions on other hosts, as they do in Rex for Mac and Windows. A host's own config still applies to its sessions and adds whatever your config leaves free; when both bind a key, yours wins. This needs a Rex server running on this computer that Rex Rune is already connected to, and Rex Rune never starts one. Custom actions (`rex.action`) and Lua functions from this computer's config do not run for sessions on other hosts yet: their keys are skipped there and Settings → Shortcuts says so. If you run a local server with an `init.lua`, its keys start working in remote sessions after this update; turn that off with **Use this computer's Rex config in every session** in Settings → Shortcuts. Thanks to [@AnirudhKonduru](https://github.com/AnirudhKonduru) for the report ([#379](https://github.com/shuv1337/rex-rune/issues/379)).
+- **Move tab to previous session** and **Move tab to next session** append the current tab to a neighbouring session on the same host (Rex API 22+). You stay in the current session. Find them in Commands or assign keys in Settings → Shortcuts.
+
+### Changed
+
+- Rex Rune negotiates [Rex Server API revisions 0 through 41](docs/server-api41.md). Program resume now explains when Rex could not find the program or found only a different file in its working directory.
 
 ## 0.20.1 - 2026-12-14
 

@@ -45,6 +45,8 @@ client, launcher and icons, never the `rex` server.
 - **Tab management.** Close, rename, mute, reorder in server order, close other
   tabs or fill the toolbar; optional generated program and directory titles, and
   optional tab numbers (each tab's position, the index **Go to tab** takes).
+  On API 22+, Commands can move the current tab to the previous or next
+  session on this host. You stay in the source session.
   Close confirmation defaults to **Always**. Choose **Never** under Settings →
   Interface → Closing to close captured panes, tabs, sessions and floating
   layers without asking, or **If a program is running** to skip the question
@@ -289,10 +291,10 @@ details are in [Building and
 development](docs/building.md#vendored-dependencies).
 
 Thanks to [Superlogical Rex](https://www.superlogical.com/rex) for the server
-and protocol this client follows (API revision 37, with revisions 0-36 also
+and protocol this client follows (API revision 41, with revisions 0-40 also
 supported), and to [m4nik1/rex-linux-client](https://github.com/m4nik1/rex-linux-client)
 and [noahdunnagan/rmx](https://github.com/noahdunnagan/rmx) for protocol work
 that served as references.
 
-See [the API compatibility record](docs/server-api37.md) for the tested Rex
+See [the API compatibility record](docs/server-api41.md) for the tested Rex
 builds and their wire behavior.

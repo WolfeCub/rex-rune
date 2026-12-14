@@ -428,7 +428,7 @@ absent and unknown values; other stored values are `"always"`, `"active_pane"` a
 `"active_tab"`. Only existing glyphs are tinted; labels, status and terminal
 output stay unchanged. Always tints every header's glyph; Active pane and Active
 tab tint it only while its pane has the keyboard. The inert active/inactive
-preview uses the same renderer. Shell-theme styling remains deferred. See [count
+preview uses the same renderer. Shell-theme styling is not built yet. See [count
 checks](parity-2026-11/M2.8-tab-icons.md) and [colour checks and
 limits](parity-2026-11/M2.8-tab-icon-colours.md).
 

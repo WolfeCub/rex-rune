@@ -73,6 +73,10 @@ pub struct Recorder {
     refused: Option<&'static str>,
     /// An input method is composing: the keys it takes are not chords.
     composing: bool,
+    /// On a row for this computer's action: the row's keys that run the host's action of
+    /// the same name, and that host's name. Typing one is never "already its shortcut".
+    others: Vec<Vec<Chord>>,
+    owner: String,
 }
 
 /// What saving the typed keys would do to the rest of the keymap.
@@ -80,8 +84,10 @@ pub struct Recorder {
 pub enum Verdict {
     /// Nothing else has the keys.
     Free,
-    /// The row has them already.
+    /// The row has them already, for the same server's action.
     Same,
+    /// The row lists them, but they run the other server's action of the same name.
+    Owned { keys: String },
     /// Another action has them (`exact`), or a sequence that overlaps them: it loses `keys`.
     Taken {
         title: String,
@@ -192,6 +198,11 @@ impl Recorder {
         if self.unchanged() {
             return Verdict::Same;
         }
+        if self.others.contains(&self.chords) {
+            return Verdict::Owned {
+                keys: spell(&caps(&self.chords)),
+            };
+        }
         let mut candidate = Binding::new(self.chords.iter().map(Chord::spelling), &self.action);
         candidate.args = self.args.clone();
         candidate.mode = self.mode.clone();
@@ -247,6 +258,13 @@ impl Recorder {
                 false,
             ),
             Verdict::Same => ("Already its shortcut.".to_owned(), false),
+            Verdict::Owned { keys } => (
+                format!(
+                    "{keys} runs {}'s action of the same name. Saving makes it run this computer's.",
+                    self.owner
+                ),
+                true,
+            ),
             Verdict::Taken {
                 title, exact: true, ..
             } => (
@@ -273,8 +291,6 @@ impl Workspace {
             .filter(|_| settings && self.settings_section == SettingsSection::Shortcuts)
     }
 
-    /// Start recording on the Shortcuts row `row`: over its `index`th shown key, or a first
-    /// key for a row that has none.
     /// Whether `action` is a custom action of this computer's config, layered over the host
     /// on screen: a key recorded for that name runs it there.
     fn home_row(&self, action: &str) -> bool {
@@ -295,18 +311,40 @@ impl Workspace {
         )
     }
 
+    /// The keys on `row`, a row for this computer's action, that run the host's action of
+    /// the same name instead, as the keymap is now.
+    fn others(&self, row: &Row) -> Vec<Vec<Chord>> {
+        if !self.home_row(&row.action) {
+            return Vec::new();
+        }
+        (row.shown())
+            .filter(|held| !self.runs_home(&held.binding))
+            .map(|held| held.chords.clone())
+            .collect()
+    }
+
+    /// Start recording on the Shortcuts row `row`: over its `index`th shown key, or a first
+    /// key for a row that has none.
     pub fn record_shortcut(&mut self, row: &str, index: Option<usize>, tx: &mut Tx) {
         let rows = self.shortcut_rows();
         let Some(found) = rows.iter().find(|r| r.id() == row && r.recordable) else {
             return;
         };
-        // A row for this computer's action replaces only a key that runs it, never the
-        // host's key for an action of the same name; otherwise it starts unbound.
+        let held = index.and_then(|index| found.shown().nth(index));
+        // A row for this computer's action never replaces the host's key for its action of
+        // the same name: that key is the host's config's to change.
         let mine = self.home_row(&found.action);
-        let replacing = index
-            .and_then(|index| found.shown().nth(index))
-            .filter(|held| !mine || self.runs_home(&held.binding))
-            .map(|held| held.binding.clone());
+        if let Some(held) = held.filter(|held| mine && !self.runs_home(&held.binding)) {
+            let host = self.settings.hosts[self.active].label.clone();
+            self.inform(format!(
+                "{} runs {host}'s action. Change it in {host}'s own Rex config.",
+                spell(&caps(&held.chords))
+            ));
+            return;
+        }
+        let replacing = held.map(|held| held.binding.clone());
+        let others = self.others(found);
+        let owner = self.settings.hosts[self.active].label.clone();
         self.bindings.sequence.clear();
         // The row grows for the recorder: all of it stays on the page.
         tx.scroll_into_view(format!("shortcut:{row}"));
@@ -323,6 +361,8 @@ impl Workspace {
             chords: Vec::new(),
             refused: None,
             composing: false,
+            others,
+            owner,
         });
     }
 
@@ -346,7 +386,13 @@ impl Workspace {
         if recorder.unchanged() {
             return;
         }
-        let verdict = recorder.verdict(&self.shortcut_rows());
+        let rows = self.shortcut_rows();
+        // Whose keys are whose, as the keymap is now.
+        let mut recorder = recorder;
+        if let Some(row) = rows.iter().find(|row| row.id() == recorder.row) {
+            recorder.others = self.others(row);
+        }
+        let verdict = recorder.verdict(&rows);
         if let Some(old) = &recorder.replacing {
             self.take_off(old);
         }

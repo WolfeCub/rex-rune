@@ -1848,9 +1848,67 @@ fn this_computers_rows_need_a_connected_host_and_a_pane() {
     assert!(home_actions_sent(&rig.host).is_empty());
 }
 
+/// The keymap in effect for devbox's session before anything is recorded, kept because a
+/// save asks the servers again and the fixture has no servers to answer.
+struct Base {
+    bindings: Vec<Binding>,
+    host: Vec<InspectResponseAction>,
+    home: Vec<InspectResponseAction>,
+}
+
+fn base(ws: &Workspace) -> Base {
+    let effective = ws.keymap_for(HOST);
+    Base {
+        bindings: (effective.resolved.bindings.iter())
+            .map(|row| row.binding.clone())
+            .collect(),
+        host: effective.scope.host.to_vec(),
+        home: effective.scope.home.unwrap_or_default().to_vec(),
+    }
+}
+
+/// Which server's action `key` runs for devbox's session once the servers resolve what
+/// was recorded: the recorded layer above `base`.
+fn runs_after(ws: &Workspace, base: &Base, key: &str) -> &'static str {
+    let layer = ws.settings.recorded_shortcuts.layer();
+    let scope = Scope {
+        host: &base.host,
+        home: Some(&base.home),
+    };
+    let removed = |b: &Binding| {
+        layer.removals.iter().any(|r| {
+            r.keys == b.keys && r.mode == b.mode && r.action.as_ref().is_none_or(|a| *a == b.action)
+        })
+    };
+    let recorded = (layer.bindings.iter()).map(|b| from(b.clone(), rex_rune::keymap::RECORDED));
+    let below = base.bindings.iter().filter(|b| !removed(b)).cloned();
+    let winner = recorded
+        .chain(below)
+        .find(|b| b.keys == [key] && b.mode.is_none());
+    match winner.map(|b| actions::classify_in(&b, scope)) {
+        Some(Kind::Home { .. }) => "this computer",
+        Some(Kind::Server { .. }) => "devbox",
+        Some(Kind::Local(_)) => "client",
+        _ => "nothing",
+    }
+}
+
+/// Type `key` into the open recorder: what it says, then save.
+fn type_and_save(ws: &mut Workspace, key: &str) -> String {
+    let recorder = ws.recorder.as_mut().expect("a recorder");
+    recorder.chords = rex_rune::keymap::parse_keys(&[key.to_owned()]).unwrap();
+    let recorder = ws.recorder.clone().unwrap();
+    let (words, _) = recorder.status(&recorder.verdict(&ws.shortcut_rows()));
+    ws.save_recording(&mut rune::Tx::default());
+    words
+}
+
 #[test]
 fn a_recorded_key_always_changes_the_action_the_person_chose() {
     let mut rig = both_define_shared();
+    let before = base(&rig.ws);
+    assert_eq!(runs_after(&rig.ws, &before, "ctrl+e"), "this computer");
+    assert_eq!(runs_after(&rig.ws, &before, "ctrl+j"), "devbox");
     let replaced = |ws: &Workspace| {
         ws.recorder
             .as_ref()
@@ -1875,11 +1933,8 @@ fn a_recorded_key_always_changes_the_action_the_person_chose() {
     assert!(rig.ws.notices.iter().any(|n| n.text
         == "Not recorded: a key for Shared on devbox would run this computer's action of the same name. Bind it in devbox's own Rex config, or rename one of the two."));
     assert!(rig.ws.settings.recorded_shortcuts.is_empty());
-    // This computer's row replaces its own Ctrl E, never devbox's Ctrl J.
-    ctrl_enter(&mut rig.ws, "local:shared");
-    assert_eq!(replaced(&rig.ws), Some(Some(vec!["ctrl+e".to_owned()])));
 
-    // The Settings row behaves the same, whichever of its keys is chosen.
+    // In Settings, devbox's Ctrl J on this computer's row is refused, naming its owner.
     let row = rig
         .ws
         .shortcut_rows()
@@ -1891,12 +1946,59 @@ fn a_recorded_key_always_changes_the_action_the_person_chose() {
     let mut tx = rune::Tx::default();
     rig.ws
         .record_shortcut(&row.id(), Some(at("ctrl+j")), &mut tx);
-    assert_eq!(replaced(&rig.ws), Some(None), "devbox's key is left alone");
+    assert!(rig.ws.recorder.is_none());
+    assert!(
+        rig.ws
+            .notices
+            .iter()
+            .any(|n| n.text == "Ctrl J runs devbox's action. Change it in devbox's own Rex config.")
+    );
+    assert_eq!(runs_after(&rig.ws, &before, "ctrl+j"), "devbox");
+    assert!(rig.ws.settings.recorded_shortcuts.is_empty());
+
+    // This computer's row replaces its own Ctrl E. Recording devbox's Ctrl J over it is
+    // not "already its shortcut": it says whose key it is, and saving makes it this
+    // computer's.
+    ctrl_enter(&mut rig.ws, "local:shared");
+    assert_eq!(replaced(&rig.ws), Some(Some(vec!["ctrl+e".to_owned()])));
+    assert_eq!(
+        type_and_save(&mut rig.ws, "ctrl+j"),
+        "Ctrl J runs devbox's action of the same name. Saving makes it run this computer's."
+    );
+    assert_eq!(runs_after(&rig.ws, &before, "ctrl+j"), "this computer");
+    assert_eq!(runs_after(&rig.ws, &before, "ctrl+e"), "nothing");
+
+    // The same from an unbound recorder on this computer's row.
+    let mut rig = both_define_shared();
+    let before = base(&rig.ws);
+    rig.ws.record_shortcut(&row.id(), None, &mut tx);
+    assert_eq!(replaced(&rig.ws), Some(None));
+    assert_eq!(
+        type_and_save(&mut rig.ws, "ctrl+j"),
+        "Ctrl J runs devbox's action of the same name. Saving makes it run this computer's."
+    );
+    assert_eq!(runs_after(&rig.ws, &before, "ctrl+j"), "this computer");
+    assert_eq!(runs_after(&rig.ws, &before, "ctrl+e"), "this computer");
+
+    // Settings' own key on this computer's row is replaced as before.
+    let mut rig = both_define_shared();
+    let before = base(&rig.ws);
     rig.ws
         .record_shortcut(&row.id(), Some(at("ctrl+e")), &mut tx);
     assert_eq!(replaced(&rig.ws), Some(Some(vec!["ctrl+e".to_owned()])));
+    assert_eq!(
+        type_and_save(&mut rig.ws, "ctrl+alt+e"),
+        "Enter saves · Esc cancels · Another key makes a sequence."
+    );
+    assert_eq!(runs_after(&rig.ws, &before, "ctrl+alt+e"), "this computer");
+    assert_eq!(runs_after(&rig.ws, &before, "ctrl+e"), "nothing");
+    assert_eq!(runs_after(&rig.ws, &before, "ctrl+j"), "devbox");
+
     // A host action with no namesake here records as before.
     let (mut rig, _) = layered();
+    let before = base(&rig.ws);
     ctrl_enter(&mut rig.ws, "server:ronly");
     assert_eq!(replaced(&rig.ws), Some(Some(vec!["ctrl+j".to_owned()])));
+    type_and_save(&mut rig.ws, "ctrl+alt+j");
+    assert_eq!(runs_after(&rig.ws, &before, "ctrl+alt+j"), "devbox");
 }

@@ -13,8 +13,8 @@ private workspace.json naming both, showing a session that exists on devbox only
 are sent with xdotool and every result is read back from the servers:
 
   1. devbox has no config file: laptop's prefix sequence and exclusive mode work there;
-  2. devbox gets a config: its binding on a free key runs devbox's own action, and a key
-     both bind does what laptop's config says;
+  2. devbox gets a config: its binding on a free key runs devbox's own action, a key both
+     bind does what laptop's config says, and the built-in defaults still work;
   3. laptop is stopped: devbox keeps its own keys, the client stays up and starts nothing;
      laptop is started again and its keys come back;
   4. with the switch off in workspace.json, devbox has only its own keys.
@@ -209,6 +209,12 @@ def run(rex, binary, parent, out):
             return next(w for w in current["windows"]
                         if w["window_id"] == current["active_window_id"])["focused_block_id"]
 
+        def panes():
+            current = view()
+            window = next(w for w in current["windows"]
+                          if w["window_id"] == current["active_window_id"])
+            return sum(len(layer.get("blocks") or []) for layer in window.get("layers") or [])
+
         def text():
             return devbox.api("com.superlogical.terminal.format", session_id=sid, block_id=block(),
                               args={"format": "text", "trim": True, "unwrap": True})["content"]
@@ -288,6 +294,11 @@ def run(rex, binary, parent, out):
         assert view().get("label") == "devbox-free", "devbox's binding also ran on the shared key"
         ok("devbox's binding on the shared key did not run")
         new_tab(["ctrl+a", "c"], "laptop's prefix sequence still works over devbox's config")
+        new_tab(["ctrl+shift+t"], "a built-in default still works over both configs")
+        before = panes()
+        desk.key("ctrl+shift+d")
+        wait(lambda: panes() == before + 1, "the built-in Split right did not split")
+        ok("a built-in default with arguments still works over both configs")
         desk.capture(window, "2-host-config")
 
         # 3. laptop stops: its keys go, devbox's stay, and nothing starts it again.

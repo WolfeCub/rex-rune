@@ -103,10 +103,10 @@ fn answered(ws: &mut Workspace, index: usize, reply: KeymapResponse) {
 
 /// The merges this computer's worker was asked for, and nothing else: it is never sent
 /// anything but a keymap declaration.
-fn declared(home: &flume::Receiver<HostCommand>) -> Vec<Box<MergeDeclaration>> {
+fn declared(home: &flume::Receiver<HostCommand>) -> Vec<MergeDeclaration> {
     home.try_iter()
         .filter_map(|command| match command {
-            HostCommand::MergedKeymap(declaration) => Some(declaration),
+            HostCommand::MergedKeymap(declaration) => Some(*declaration),
             HostCommand::Keymap(_) | HostCommand::DropMergedKeymap { .. } => None,
             _ => panic!("this computer's worker was sent something other than a keymap"),
         })
@@ -214,7 +214,7 @@ fn host_reply(ws: &Workspace) -> KeymapResponse {
 }
 
 /// Both servers answered and the home worker resolved the merge.
-fn layered() -> (Rig, Box<MergeDeclaration>) {
+fn layered() -> (Rig, MergeDeclaration) {
     let mut rig = rig();
     let (host, home) = (host_reply(&rig.ws), home_reply(&rig.ws));
     answered(&mut rig.ws, HOST, host);

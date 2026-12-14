@@ -115,7 +115,7 @@ fn a_host_that_adds_nothing_is_empty_and_keeps_every_default() {
         !split(
             &bound,
             std::slice::from_ref(&layer),
-            &[overrides.layer.clone()]
+            std::slice::from_ref(&overrides.layer)
         )
         .is_empty()
     );
@@ -126,7 +126,7 @@ fn a_host_that_adds_nothing_is_empty_and_keeps_every_default() {
     let chain = split(
         &unbound,
         std::slice::from_ref(&layer),
-        &[overrides.layer.clone()],
+        std::slice::from_ref(&overrides.layer),
     );
     assert!(!chain.is_empty());
     assert_eq!(chain.defaults[0].bindings.len(), layer.bindings.len() - 1);

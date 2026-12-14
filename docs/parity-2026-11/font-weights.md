@@ -23,13 +23,14 @@ Light, 350, Regular, SemiBold and Bold), with ExtraLight chosen for ordinary tex
   every hundred of a variable font's range. The nine hundreds have their usual names (Thin to
   Black); another weight shows as its number. Where the platform does not list a family's
   weights (a generic family, the system's hidden monospaced font) every hundred is offered and
-  the row says the nearest is drawn. A family that isn't installed lists its stand-in's
+  the row says the closest the font can draw is used. A family that isn't installed lists its stand-in's
   weights. **Italic** is a switch in Advanced font settings: a row for it on the Terminal
   page pushed the Cursor heading out of the first view at 1280×800, which
   `settings_tests.rs` keeps there.
-- A saved weight the family lacks stays in the list, marked "not in this font". It is still
-  what the text system is asked for, so it draws the nearest face, and a saved Bold in a
-  Regular-only family is thickened as before.
+- A saved weight the family's catalog doesn't list stays in the list, marked "not listed".
+  It is still what the text system is asked for: a variable font draws it exactly, a static
+  family draws its nearest face, and a saved Bold in a Regular-only family is thickened as
+  before.
 - **Bold weight** (Advanced font settings, between Italic and Render bold and italic) is
   Automatic or one of
   the family's weights, for text a program marks bold. Automatic is the ordinary weight plus
@@ -58,6 +59,11 @@ are saved as the style alone, so a file written here reads the same in 0.20.0. A
 ordinary weight is `terminal.font.weight` beside a style that keeps the slant, and a chosen
 bold weight is `terminal.font.bold_weight`. Both are written only when set, a number outside
 1 to 1000 reads as unset, and a number beside a bold style wins.
+
+The weight is one choice in two keys (`weight` and the boldness of `style`), so a merged save
+writes whichever of weight and slant its window changed whole and keeps the other as the file
+has it (`typography::merge_face`). Otherwise one window's Medium could survive beside another
+window's Bold and win on the next launch.
 
 One thing does look different with no change to the file: with the style saved as Bold or
 Bold Italic, ordinary text is 700 as before, and text a program marks bold is now 300 heavier

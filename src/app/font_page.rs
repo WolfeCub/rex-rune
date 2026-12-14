@@ -100,13 +100,15 @@ fn weight_choices(available: &[u16], saved: Option<u16>) -> Vec<u16> {
     weights
 }
 
-/// A weight as a list names it; one the family lacks says so.
+/// A weight as a list names it; one the family's catalog doesn't list says so. That is all
+/// that is known of it: a variable font draws a weight between its listed hundreds exactly,
+/// and a static family its nearest face.
 fn weight_label(weight: u16, available: &[u16]) -> String {
     let name = weight_name(weight);
     if available.is_empty() || available.contains(&weight) {
         name
     } else {
-        format!("{name} (not in this font)")
+        format!("{name} (not listed)")
     }
 }
 
@@ -120,9 +122,9 @@ pub(super) fn weight_row(s: &Workspace) -> El {
         .map(|weight| weight_label(*weight, available))
         .collect();
     let helper = if available.is_empty() {
-        "This font's weights aren't listed, so the nearest to the one chosen is drawn."
+        "This font's weights aren't listed, so the closest it can draw to the one chosen is used."
     } else if !available.contains(&current) {
-        "This font doesn't have the chosen weight, so its nearest is drawn."
+        "This font doesn't list the chosen weight, so the closest it can draw is used."
     } else {
         "The weight ordinary text is drawn in."
     };
@@ -158,11 +160,15 @@ fn bold_weight_row(s: &Workspace) -> El {
         None => {
             let (ordinary, drawn) = (font.weight(), font.bold_weight_in(available));
             let name = weight_name(drawn);
-            if available.is_empty() {
+            let exact = drawn == ordinary.saturating_add(300);
+            if available.is_empty() && exact {
                 format!("Automatic asks for {name}, 300 heavier than ordinary text.")
-            } else if !available.contains(&drawn) {
+            } else if available.is_empty() {
+                // At most 900, so less than 300 heavier from Bold up.
+                format!("Automatic asks for {name}.")
+            } else if drawn <= ordinary || !available.contains(&drawn) {
                 "This font has no heavier weight for Automatic to draw.".to_owned()
-            } else if drawn == ordinary.saturating_add(300) {
+            } else if exact {
                 format!("Automatic draws {name}, 300 heavier than ordinary text.")
             } else {
                 format!(
@@ -171,7 +177,8 @@ fn bold_weight_row(s: &Workspace) -> El {
             }
         }
         Some(weight) if !available.is_empty() && !available.contains(&weight) => {
-            "This font doesn't have the chosen weight, so its nearest is drawn.".to_owned()
+            "This font doesn't list the chosen weight, so the closest it can draw is used."
+                .to_owned()
         }
         Some(_) => "The weight of text a program marks bold.".to_owned(),
     };

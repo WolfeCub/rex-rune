@@ -1018,6 +1018,9 @@ fn font_fallback_on_the_command_line_overrides_the_saved_list_until_the_list_cha
         rt.state.fallbacks_in_use(),
         ["Noto Sans CJK JP".to_owned(), "Inter".to_owned()]
     );
+    // Copy debug info counts the fallbacks in use: the flags' two, not the saved one.
+    let debug = |rt: &Runtime<Workspace>| crate::app::about::debug_info(&rt.state);
+    assert!(debug(&rt).contains(" pt, 2 fallbacks\n"), "{}", debug(&rt));
     // Editing the list saves the list and never the flags, and the list is what
     // terminals use from then on: a change made here is drawn at once.
     tap(&mut rt, "fallback-add");
@@ -1029,6 +1032,11 @@ fn font_fallback_on_the_command_line_overrides_the_saved_list_until_the_list_cha
     );
     assert!(!has(&rt, "fallback-override"));
     assert_eq!(rt.state.fallbacks_in_use(), saved.font_fallbacks);
+    // The flags no longer count once the list is what is drawn: one saved fallback left.
+    tap(&mut rt, "fallback-remove:Symbols Nerd Font");
+    assert!(debug(&rt).contains(" pt, 1 fallback\n"), "{}", debug(&rt));
+    tap(&mut rt, "fallback-add");
+    choose_family(&mut rt, "Symbols Nerd Font");
     assert_eq!(
         rt.font_families().1,
         (rt.state.fonts.load)("JetBrainsMono Nerd Font", &saved.font_fallbacks)
@@ -1129,9 +1137,21 @@ fn a_launch_font_override_is_distinct_from_the_saved_family() {
         element(&rt, "font-name").text.as_deref(),
         Some("JetBrainsMono Nerd Font")
     );
+    // Copy debug info names what the launch asked for while that is what is drawn.
+    let debug = |rt: &Runtime<Workspace>| crate::app::about::debug_info(&rt.state);
+    assert!(
+        debug(&rt).contains("Terminal font: Inter "),
+        "{}",
+        debug(&rt)
+    );
     // A family chosen here, the saved one again included, is the one drawn from then on.
     tap(&mut rt, "font-choose");
     choose_family(&mut rt, "JetBrainsMono Nerd Font");
+    assert!(
+        debug(&rt).contains("Terminal font: JetBrainsMono Nerd Font "),
+        "{}",
+        debug(&rt)
+    );
     assert_eq!(rt.state.fonts.requested, "JetBrainsMono Nerd Font");
     assert_eq!(rt.state.fonts.terminal, Some("JetBrainsMono Nerd Font"));
     assert!(!has(&rt, "font-drawn"));

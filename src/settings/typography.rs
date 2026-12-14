@@ -3,6 +3,7 @@
 //! bold and italic are drawn. All of it is local and applies at once, as do the family and
 //! its fallbacks (`Settings::font_family` and `Settings::font_fallbacks`).
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 /// The face of the terminal family that ordinary text is drawn in, as every version has
 /// saved it: whether it slants, and Regular (400) or Bold (700) unless
@@ -65,10 +66,11 @@ fn valid_weight(weight: Option<u16>) -> Option<u16> {
 /// family that has the weights `available`: the family's weight nearest `regular` + 300
 /// (at most 900) among those heavier than `regular`, and the heavier of two equally near.
 /// A family with nothing heavier, or whose weights are not known (an empty list), gets
-/// `regular` + 300 itself: the text system then draws the nearest face it finds, thickening
-/// one that is more than 200 lighter, as it always has for Bold in a Regular-only family.
+/// `regular` + 300 itself, never more than 900: the text system then draws the nearest
+/// face it finds, thickening one that is more than 200 lighter, as it always has for Bold
+/// in a Regular-only family.
 pub fn automatic_bold(regular: u16, available: &[u16]) -> u16 {
-    let target = regular.saturating_add(BOLDER).min(HEAVIEST.max(regular));
+    let target = regular.saturating_add(BOLDER).min(HEAVIEST);
     available
         .iter()
         .copied()
@@ -155,6 +157,69 @@ impl SpacingUnit {
 
 /// The least and the most a row's height may be adjusted, in percent, and one step.
 pub const LINE_HEIGHT: (i16, i16, i16) = (-20, 100, 5);
+
+/// `terminal.font` of a settings file, as a save sees it.
+pub(super) fn saved_font(settings: &Map<String, Value>) -> Option<&Value> {
+    settings.get("terminal")?.get("font")
+}
+
+/// The ordinary face is two choices in two keys that share one: the weight is `weight` and
+/// the boldness of `style`, and the slant is the rest of `style`. A merged save that wrote
+/// only the key this window changed could keep another window's `weight` beside this
+/// window's Bold, or lose its slant. So whichever of the two this window changed is written
+/// whole from `next`, and the other is kept as the file had it (`before`, the file's font
+/// ahead of this merge).
+pub(super) fn merge_face(
+    disk: &mut Map<String, Value>,
+    before: Option<&Value>,
+    base: &Map<String, Value>,
+    next: &Map<String, Value>,
+) {
+    // ((bold, the weight key), italic)
+    let face = |font: Option<&Value>| {
+        let style = font
+            .and_then(|font| font.get("style"))
+            .and_then(|style| serde_json::from_value::<FontStyle>(style.clone()).ok())
+            .unwrap_or_default();
+        let weight = font.and_then(|font| font.get("weight")).cloned();
+        ((style.bold(), weight), style.italic())
+    };
+    let ((base_weight, base_slant), (weight, slant)) =
+        (face(saved_font(base)), face(saved_font(next)));
+    if base_weight == weight && base_slant == slant {
+        return;
+    }
+    let (disk_weight, disk_slant) = face(before);
+    let (bold, number) = if base_weight == weight {
+        disk_weight
+    } else {
+        weight
+    };
+    let italic = if base_slant == slant {
+        disk_slant
+    } else {
+        slant
+    };
+    let object = |value: &mut Value| {
+        if !value.is_object() {
+            *value = Value::Object(Map::new());
+        }
+    };
+    let terminal = disk.entry("terminal").or_insert(Value::Null);
+    object(terminal);
+    let font = &mut terminal["font"];
+    object(font);
+    if let (Some(font), Ok(style)) = (
+        font.as_object_mut(),
+        serde_json::to_value(FontStyle::of(bold, italic)),
+    ) {
+        font.insert("style".to_owned(), style);
+        match number {
+            Some(number) => font.insert("weight".to_owned(), number),
+            None => font.remove("weight"),
+        };
+    }
+}
 
 /// The typography settings of Settings → Terminal and its Advanced font settings page.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -386,6 +451,75 @@ mod tests {
         assert_eq!((edited.weight(), edited.italic()), (300, true));
     }
 
+    /// Two windows on one file, both loaded from `start`: `first` saves its change, then
+    /// `second` saves its own. What a relaunch reads.
+    fn two_windows(
+        start: &str,
+        first: impl FnOnce(&mut Typography),
+        second: impl FnOnce(&mut Typography),
+    ) -> (Typography, serde_json::Value) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("workspace.json");
+        std::fs::write(&path, start).unwrap();
+        let (mut a, mut b) = (
+            Settings::load(&path).unwrap(),
+            Settings::load(&path).unwrap(),
+        );
+        first(&mut a.terminal.font);
+        a.save_merged(&path).unwrap();
+        second(&mut b.terminal.font);
+        b.save_merged(&path).unwrap();
+        let disk: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        (
+            Settings::load(&path).unwrap().terminal.font,
+            disk["terminal"]["font"].clone(),
+        )
+    }
+
+    #[test]
+    fn a_second_window_s_bold_or_regular_is_not_overridden_by_the_first_one_s_weight() {
+        const REGULAR: &str = r#"{"terminal": {"font": {"style": "regular", "future": 42}}}"#;
+        // A chooses Medium; B, which never saw it, chooses Bold: Bold it is.
+        let (font, disk) = two_windows(REGULAR, |a| a.set_weight(500), |b| b.set_weight(700));
+        assert_eq!((font.weight(), font.italic()), (700, false));
+        assert_eq!(disk["style"], "bold");
+        assert!(disk.get("weight").is_none(), "{disk}");
+        assert_eq!(disk["future"], 42, "keys this version doesn't know stay");
+        // The same from Bold back to Regular, and from one number to another.
+        let bold = r#"{"terminal": {"font": {"style": "bold"}}}"#;
+        let (font, disk) = two_windows(bold, |a| a.set_weight(300), |b| b.set_weight(400));
+        assert_eq!((font.weight(), disk.get("weight")), (400, None));
+        let (font, _) = two_windows(REGULAR, |a| a.set_weight(500), |b| b.set_weight(600));
+        assert_eq!(font.weight(), 600);
+
+        // The slant is its own choice: a window that changes only the weight keeps the
+        // other's Italic, and one that changes only the slant keeps the other's weight.
+        let (font, disk) = two_windows(REGULAR, |a| a.set_italic(true), |b| b.set_weight(500));
+        assert_eq!((font.weight(), font.italic()), (500, true), "{disk}");
+        let (font, disk) = two_windows(REGULAR, |a| a.set_italic(true), |b| b.set_weight(700));
+        assert_eq!((font.weight(), font.italic()), (700, true));
+        assert_eq!(disk["style"], "bold_italic");
+        let (font, disk) = two_windows(REGULAR, |a| a.set_weight(500), |b| b.set_italic(true));
+        assert_eq!((font.weight(), font.italic()), (500, true), "{disk}");
+        let (font, _) = two_windows(REGULAR, |a| a.set_weight(700), |b| b.set_italic(true));
+        assert_eq!((font.weight(), font.italic()), (700, true));
+        let italic = r#"{"terminal": {"font": {"style": "bold_italic", "weight": 300}}}"#;
+        let (font, _) = two_windows(italic, |a| a.set_weight(400), |b| b.set_italic(false));
+        assert_eq!((font.weight(), font.italic()), (400, false));
+
+        // A window that changes neither leaves both as the file has them, and the other
+        // settings of the group merge as they always did.
+        let (font, _) = two_windows(REGULAR, |a| a.set_weight(500), |b| b.step_line_height(1));
+        assert_eq!((font.weight(), font.line_height), (500, 5));
+        let (font, _) = two_windows(
+            REGULAR,
+            |a| a.set_bold_weight(Some(600)),
+            |b| b.set_weight(700),
+        );
+        assert_eq!((font.weight(), font.bold_weight), (700, Some(600)));
+    }
+
     #[test]
     fn automatic_bold_is_300_heavier_at_the_nearest_heavier_weight_the_family_has() {
         // Regular and Bold only, as most terminal families are.
@@ -413,7 +547,9 @@ mod tests {
         assert_eq!(automatic_bold(400, &[]), 700);
         assert_eq!(automatic_bold(700, &[400, 700]), 900);
         assert_eq!(automatic_bold(900, &variable), 900);
-        assert_eq!(automatic_bold(1000, &[]), 1000);
+        // Never past 900, whatever a file's ordinary weight is.
+        assert_eq!(automatic_bold(1000, &[]), 900);
+        assert_eq!(automatic_bold(950, &variable), 900);
     }
 
     #[test]

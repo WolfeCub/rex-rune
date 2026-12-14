@@ -194,8 +194,24 @@ fn ordinary_and_bold_text_are_drawn_in_the_chosen_weights() {
         }),
     );
     assert_eq!(face(&undrawn, true, false).weight, 400.);
-    // The memoized rows and the fit cache follow the bold weight: the metrics differ.
-    assert!(chosen != metrics_in(15., &Typography::default(), &[400, 600, 700]));
+}
+
+#[test]
+fn the_fit_cache_measures_a_bold_character_again_in_another_bold_weight() {
+    // Variable Inter: its M is wider at 900 than at 400, and the cell is its M at 400.
+    let _fonts = rune::text::with_fonts(rune_theme_opencode::FONTS, ("Inter", "Inter"));
+    let same = metrics_in(15., &font(|f| f.set_bold_weight(Some(400))), &[]);
+    let heavy = Metrics {
+        bold_weight: 900.,
+        ..same
+    };
+    // Bold weight is all that differs. A cache keyed without it would answer the second
+    // question with the first one's answer.
+    assert!(fits_cell('M', true, false, &same), "M at 400 is the cell");
+    assert!(!fits_cell('M', true, false, &heavy), "M at 900 is wider");
+    assert!(fits_cell('M', true, false, &same));
+    // Text that isn't bold is the same question whatever the bold weight.
+    assert!(fits_cell('M', false, false, &heavy));
 }
 
 #[test]

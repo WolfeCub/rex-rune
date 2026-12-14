@@ -80,13 +80,13 @@ fn the_weight_list_names_the_weights_of_the_family_terminals_are_drawn_in() {
     assert_eq!(rt.state.fonts.weights, crate::app::fonts::EVERY_HUNDRED);
 
     // A family the platform doesn't list the weights of (a generic one): every hundred is
-    // offered, and the row says the nearest is drawn.
+    // offered, and the row says the closest the font can draw is used.
     rt.update(|s, _| s.fonts.weights = &[]);
     settle(&mut rt);
     assert_eq!(options(&mut rt, "font-weight"), hundreds);
     assert!(shown(
         &rt,
-        "This font's weights aren't listed, so the nearest to the one chosen is drawn."
+        "This font's weights aren't listed, so the closest it can draw to the one chosen is used."
     ));
 
     // A family that isn't installed: the weights are the stand-in's.
@@ -185,15 +185,15 @@ fn a_saved_weight_the_family_lacks_stays_listed_and_is_asked_for_as_saved() {
     });
     assert_eq!(
         options(&mut rt, "font-weight"),
-        ["Regular", "Medium (not in this font)", "Bold"]
+        ["Regular", "Medium (not listed)", "Bold"]
     );
     assert_eq!(
         element(&rt, "font-weight").label.as_deref(),
-        Some("Medium (not in this font)")
+        Some("Medium (not listed)")
     );
     assert!(shown(
         &rt,
-        "This font doesn't have the chosen weight, so its nearest is drawn."
+        "This font doesn't list the chosen weight, so the closest it can draw is used."
     ));
     // The request is the saved one: the text system draws the nearest face it finds.
     assert_eq!(rt.state.metrics().style.weight, 500.);
@@ -267,13 +267,29 @@ fn bold_weight_is_automatic_until_one_of_the_family_is_chosen() {
         helper(&rt).as_deref(),
         Some("This font has no heavier weight for Automatic to draw.")
     );
-    // A family whose weights the platform doesn't list: the request is named as one.
+    // A family whose weights the platform doesn't list: the request is named as one,
+    // and from Bold up, where 900 is less than 300 heavier, it claims no more than that.
     rt.update(|s, _| s.fonts.weights = &[]);
     settle(&mut rt);
     assert_eq!(
         helper(&rt).as_deref(),
         Some("Automatic asks for Bold, 300 heavier than ordinary text.")
     );
+    for ordinary in [700, 800, 900] {
+        rt.update(|s, _| s.edit_typography(|font| font.set_weight(ordinary)));
+        settle(&mut rt);
+        assert_eq!(rt.state.metrics().bold_weight, 900.);
+        assert_eq!(helper(&rt).as_deref(), Some("Automatic asks for Black."));
+    }
+    // Black in a family that has Black: nothing heavier, though 900 is one of its weights.
+    rt.update(|s, _| s.fonts.weights = crate::app::fonts::EVERY_HUNDRED);
+    settle(&mut rt);
+    assert_eq!(rt.state.metrics().bold_weight, 900.);
+    assert_eq!(
+        helper(&rt).as_deref(),
+        Some("This font has no heavier weight for Automatic to draw.")
+    );
+    rt.update(|s, _| s.edit_typography(|font| font.set_weight(400)));
     rt.update(|s, _| s.fonts.weights = &[200, 300, 350, 400, 600, 700]);
     settle(&mut rt);
 
@@ -290,7 +306,7 @@ fn bold_weight_is_automatic_until_one_of_the_family_is_chosen() {
     settle(&mut rt);
     assert_eq!(
         options(&mut rt, "bold-weight"),
-        ["Automatic", "Light (not in this font)", "Regular", "Bold"]
+        ["Automatic", "Light (not listed)", "Regular", "Bold"]
     );
     assert_eq!(rt.state.metrics().bold_weight, 300.);
     // The Terminal page's row says what is away from its default.

@@ -115,7 +115,8 @@ client, launcher and icons, never the `rex` server.
   and multi-key sequences. Commands lists actions and finds them by name or by
   abbreviation (`splr` for Split right), lighting the matched letters; the
   switcher, theme, font, host, move-pane and Add host lists and Settings search
-  do the same. Rex action compatibility is a focused subset, not Mac parity.
+  do the same. Rex action compatibility is a focused subset, not yet full Mac
+  parity.
 - **Remote control and script prompts.** Remote control is off by default for every host. When enabled, clients on that host can change the view and mute tabs. Hosts that already have Remote control on can now open web links. On Linux, BSD, and macOS, `rex open URL` opens HTTP and HTTPS links in the default browser. See [Remote control](docs/shortcuts.md#remote-control) for the supported actions and limits. On API 17+ hosts, Lua scripts and actions can ask `rex.ui.input` and `rex.ui.pick` questions in an anti-spoofing modal (or waiting toolbar chip) controlled per host by **Allow script prompts** in Settings -> Remote Hosts.
 - **Settings and maintenance.** Server facts, duration, confirmed **Stop
   server…** and a local **Pair device…** QR dialog that sends no server request;
@@ -126,7 +127,9 @@ client, launcher and icons, never the `rex` server.
   OpenCode, Pi and OMP; signed update checks, channel guidance and **Update now**
   for eligible install.sh and pacman installs.
 
-This is a focused compatibility client, not full Rex parity; ordinary attachment
+Rex Rune does not yet do everything the official Rex clients do. Parity with
+them is the aim, and [the parity ledger](docs/parity-rules.md) lists what is
+built, what is not built yet and the rules that stay firm. Ordinary attachment
 never creates or destroys sessions or invents server layout.
 
 ## Platform support
@@ -260,8 +263,9 @@ hit a bug, have a feature idea, or have a change on a fork branch or commit you
 want considered, open an issue and link to it. Maintainers harvest changes from
 forks, cherry-pick or rewrite what fits, and credit the author with a
 `Co-authored-by:` trailer and in [CHANGELOG.md](CHANGELOG.md). See
-[AGENTS.md](AGENTS.md) for conventions, and [DESIGN.md](DESIGN.md) /
-[PRODUCT.md](PRODUCT.md) for design and product intent. The [fork harvest
+[AGENTS.md](AGENTS.md) for conventions, [DESIGN.md](DESIGN.md) /
+[PRODUCT.md](PRODUCT.md) for design and product intent, and the
+[parity ledger](docs/parity-rules.md) for which rules are firm. The [fork harvest
 record](docs/fork-harvest-2026-11.md) describes the approach.
 
 ## License and credits

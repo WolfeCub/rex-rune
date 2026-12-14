@@ -17,6 +17,8 @@ struct Home {
     hash: Arc<Mutex<String>>,
     /// Refuse a request that carries the host's layer.
     refuse: Arc<AtomicBool>,
+    /// Take keymap requests but answer none until this is cleared.
+    hold: Arc<AtomicBool>,
 }
 
 fn chained(request: &Value) -> bool {
@@ -51,6 +53,9 @@ async fn serve(
                             let asked = request["payload"].clone();
                             let merge = chained(&asked);
                             home.requests.lock().unwrap().push(asked);
+                            while home.hold.load(Ordering::SeqCst) {
+                                tokio::time::sleep(Duration::from_millis(5)).await;
+                            }
                             if merge && home.refuse.load(Ordering::SeqCst) {
                                 send(&mut ws, json!({"type":"response","id":id,"error":{
                                     "code":"bad_request","message":"no layers here","status":400}})).await;
@@ -190,6 +195,34 @@ async fn a_merge_is_asked_once_then_again_on_a_config_change_and_after_a_reconne
     let second = host.model.lock().unwrap().merged[&HOST].clone();
     assert!(second.serial > first.serial, "every result is a new one");
 
+    // A changed config whose reply is slow: the old base map and the merge over it go
+    // when the event arrives, not when the replacement does.
+    home.hold.store(true, Ordering::SeqCst);
+    *home.hash.lock().unwrap() = "h2b".into();
+    events
+        .send(event("keymap_changed", json!({"hash":"h2b"})))
+        .unwrap();
+    until(&host, "the stale maps to go", |m| {
+        m.keymap.is_none() && m.merged.is_empty()
+    })
+    .await;
+    assert!(host.model.lock().unwrap().connected);
+    until(&host, "the base map to be asked for", |_| {
+        asked().len() == 5
+    })
+    .await;
+    assert!(
+        host.model.lock().unwrap().keymap.is_none(),
+        "and not answered"
+    );
+    home.hold.store(false, Ordering::SeqCst);
+    until(&host, "the merge over h2b", |m| {
+        merged_hash(m).as_deref() == Some("h2b")
+    })
+    .await;
+    let second = host.model.lock().unwrap().merged[&HOST].clone();
+    assert_eq!(asked().len(), 6);
+
     // A dropped event means the config may have changed: both are asked again.
     events
         .send(event(
@@ -203,7 +236,7 @@ async fn a_merge_is_asked_once_then_again_on_a_config_change_and_after_a_reconne
             .is_some_and(|merged| merged.serial > second.serial)
     })
     .await;
-    assert_eq!(asked().len(), 6);
+    assert_eq!(asked().len(), 8);
 
     // The connection drops. The merge goes with it, and the next connection asks again
     // without being told to: the declaration is the worker's to keep.
@@ -220,8 +253,8 @@ async fn a_merge_is_asked_once_then_again_on_a_config_change_and_after_a_reconne
         assert_eq!(m.keymap.as_ref().unwrap().reply.config.hash, "h3");
     }
     let requests = asked();
-    assert_eq!(requests.len(), 8);
-    assert!(!chained(&requests[6]) && chained(&requests[7]));
+    assert_eq!(requests.len(), 10);
+    assert!(!chained(&requests[8]) && chained(&requests[9]));
 
     // Dropped: the result goes at once, and a later change asks for the base map alone.
     host.commands
@@ -239,8 +272,8 @@ async fn a_merge_is_asked_once_then_again_on_a_config_change_and_after_a_reconne
     })
     .await;
     let requests = asked();
-    assert_eq!(requests.len(), 9);
-    assert!(!chained(&requests[8]));
+    assert_eq!(requests.len(), 11);
+    assert!(!chained(&requests[10]));
     assert!(host.model.lock().unwrap().merged.is_empty());
     drop(host);
     server.await.unwrap();
@@ -274,7 +307,9 @@ async fn a_refused_merge_keeps_the_connection_and_a_new_generation_forgets_old_m
         let m = host.model.lock().unwrap();
         assert!(m.connected);
         assert!(m.merged.is_empty());
-        assert!(m.merged_errors[&HOST].contains("no layers here"));
+        let (key, error) = &m.merged_errors[&HOST];
+        assert!(error.contains("no layers here"));
+        assert_eq!(*key, merge(3).key, "a refusal names the merge it refused");
         assert!(m.keymap.is_some() && m.keymap_error.is_none());
         assert!(m.notice.is_none());
     }

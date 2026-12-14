@@ -634,7 +634,7 @@ pub struct HostModel {
     /// front end's name for that host. Cleared with the connection; see [`keymap::Merged`].
     pub merged: HashMap<u64, Arc<keymap::Merged>>,
     /// Why a host's merge failed on this connection, so that host keeps its own keymap.
-    pub merged_errors: HashMap<u64, String>,
+    pub merged_errors: HashMap<u64, (keymap::MergeKey, String)>,
     /// Taken once before cloning the worker model into the UI.
     pub client_actions: Vec<actions::Queued>,
     pub performs: Vec<perform::Pending>,
@@ -2645,6 +2645,7 @@ async fn handle_event(
     // Config-wide and server-wide events have no session sequence. Do not broaden includes().
     if event.name == "keymap_changed" {
         if keymap.changed(shared, &event.payload) {
+            keymap.invalidate(shared);
             keymap.refresh(control, shared).await;
         }
         return Ok(());
@@ -2671,6 +2672,7 @@ async fn handle_event(
             Some("keymap_changed") => {
                 let connected = shared.model.lock().expect("host model").connected;
                 if connected {
+                    keymap.invalidate(shared);
                     keymap.refresh(control, shared).await;
                 }
                 return Ok(());

@@ -130,6 +130,24 @@ impl Declared {
         });
     }
 
+    /// The server's config changed, or may have: what was resolved from the old one is
+    /// stale from this moment, not from the replacement's arrival, so no mode or prefix
+    /// keeps running under it while a reply is awaited. Wakes the front end.
+    pub(super) fn invalidate(&self, shared: &Shared) {
+        let held = {
+            let m = shared.model.lock().expect("host model");
+            m.keymap.is_some() || !m.merged.is_empty() || !m.merged_errors.is_empty()
+        };
+        if held {
+            shared.update(|m| {
+                m.keymap = None;
+                m.keymap_revision += 1;
+                m.merged.clear();
+                m.merged_errors.clear();
+            });
+        }
+    }
+
     /// Ask for the base keymap, then every merge over it. Best effort, like the base.
     pub(super) async fn refresh(&self, control: &mut Client, shared: &Shared) {
         let Some(base) = &self.base else {
@@ -227,7 +245,8 @@ pub(super) async fn refresh_merged(
             eprintln!("warning: client.keymap for another host's sessions failed: {error}");
             shared.update(|m| {
                 m.merged.remove(&host);
-                m.merged_errors.insert(host, error);
+                m.merged_errors
+                    .insert(host, (declaration.key.clone(), error));
             });
         }
     }

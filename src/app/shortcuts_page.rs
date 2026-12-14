@@ -44,7 +44,7 @@ const HERE: &str = "Recorded here";
 const HELP: &str = "Press a row’s keys to replace or remove them, or Record shortcut to give it some. Filter by a name or a key, such as ctrl+k.";
 const HELP_COMMAND: &str = "Press a row’s keys to replace or remove them, or Record shortcut to give it some. Filter by a name or a key, such as cmd+k.";
 const LAYERS: &str = "Shortcuts recorded here override shortcuts.json, which overrides the host's Rex configuration and the built-in defaults. Keys in a named mode apply only while that mode is active; within each mode, bindings are listed in priority order.";
-/// The same, while this computer's config is layered over other hosts' sessions.
+/// The same, while this computer's config is layered over the session on screen.
 const LAYERS_HOME: &str = "Shortcuts recorded here override shortcuts.json, which overrides this computer's Rex config, which overrides the host's Rex config and the built-in defaults. Keys in a named mode apply only while that mode is active; within each mode, bindings are listed in priority order.";
 const HOME_HELP: &str = "Its shortcuts and key modes also apply to sessions on other hosts. A host's own config adds what they leave free.";
 /// How a binding of this computer's config is named, on a row for another host's session.
@@ -1048,7 +1048,7 @@ fn problems_and_files(s: &Workspace, sections: &mut Vec<El>) {
         "Files",
         [
             card(files),
-            footnote(if s.settings.local_rex_config && s.home_index().is_some() {
+            footnote(if s.keymap_for(s.active).scope.home.is_some() {
                 LAYERS_HOME
             } else {
                 LAYERS
@@ -1062,8 +1062,8 @@ fn problems_and_files(s: &Workspace, sections: &mut Vec<El>) {
 }
 
 /// The one switch for this computer's Rex config (#379), the page's only row in Settings
-/// search. With no home host, or one whose server is not running, it is disabled and its
-/// helper says why; the saved choice is kept.
+/// search. With no home host, or one whose server is not running, it is disabled, still
+/// showing the saved choice, and its helper says why.
 pub fn config_section(s: &Workspace) -> El {
     let unavailable = s.home_unavailable();
     let help = unavailable.map_or(HOME_HELP, |why| why.reason());
@@ -1072,7 +1072,7 @@ pub fn config_section(s: &Workspace) -> El {
         [card([setting(
             super::home::SWITCH,
             help,
-            Switch::new(s.settings.local_rex_config && unavailable.is_none())
+            Switch::new(s.settings.local_rex_config)
                 .flat()
                 .label(super::home::SWITCH)
                 .hide_label()

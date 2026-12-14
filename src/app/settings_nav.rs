@@ -667,6 +667,10 @@ impl Workspace {
         };
         self.settings_nav.selected = index;
         self.navigate(hit.page);
+        if hit.row && hit.page == Page::Section(SettingsSection::Shortcuts) {
+            // The page's one searchable row is drawn only while its own filter is empty.
+            self.shortcut_filter = TextEdit::new("");
+        }
         let label = if hit.page == Page::Section(SettingsSection::Interface)
             && match_system_control(&hit.label, self.settings.match_system_appearance)
         {

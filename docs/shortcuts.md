@@ -223,9 +223,12 @@ shortcuts.json → recorded shortcuts**. The app sends its defaults, override la
 and action registry to `client.keymap`; `rex.bind`, `rex.unbind`, Lua-function
 sequences and config-file actions participate in the same resolution. When the
 session's host is offline, has not answered, or rejects the keymap request, local
-defaults plus overrides work instead. A keymap error never disconnects the host;
-Settings → Shortcuts retains its explanation. Config changes refresh by hash and
-server instance, and every reconnect registers again.
+defaults plus overrides work instead, or this computer's own keymap while [its
+config applies](#this-computers-rex-config-in-every-session). A keymap error never
+disconnects the host; Settings → Shortcuts retains its explanation. Config changes
+refresh by hash and server instance, and every reconnect registers again. A keymap
+stops being used the moment its server says the config changed, not when the new
+one arrives: a pending key sequence is dropped and a key mode ends there.
 
 ### This computer's Rex config in every session
 
@@ -255,6 +258,8 @@ What it needs and what it never does:
   returns. Nothing from this computer's config is sent to another host.
 - A host that runs as the same machine and account as this computer's server reads
   the same files, so it is not layered.
+- A host that is offline, has not answered or rejected the keymap request has no
+  config to layer under: this computer's own keymap is used for it.
 - A stale map is never used: when this computer's config is reloaded, its server goes
   away, the host reconnects or the switch is turned off, a pending key sequence is
   dropped and a key mode entered under the layered map ends at that moment. Nothing

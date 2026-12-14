@@ -681,6 +681,25 @@ fn home_going_away_mid_sequence_drops_the_prefix_and_replays_nothing() {
     rt.update(|s, _| answered(s, HOME, home.clone()));
     rt.frame(1. / 60.);
     assert_eq!(chip(&rt), None);
+    // The same when the new config's keymap is slow to arrive: the worker drops the old
+    // one as soon as it hears of the change, while still connected.
+    ctrl(&mut rt, Code::KeyR, 'r');
+    rt.frame(1. / 60.);
+    assert_eq!(chip(&rt).as_deref(), Some("resize"));
+    rt.update(|s, tx| {
+        let mut model = s.hosts[HOME].model.clone();
+        model.keymap = None;
+        model.keymap_revision += 1;
+        *s.hosts[HOME].connection.model.lock().unwrap() = model;
+        s.sync_host(s.hosts[HOME].id, tx);
+    });
+    rt.frame(1. / 60.);
+    assert_eq!(
+        chip(&rt),
+        None,
+        "no mode outlives the keymap it was entered under"
+    );
+    assert_eq!(rt.state.keymap_for(HOST).layer, Layer::Own);
     // Nothing started, stopped or reconnected this computer's server, and no session or
     // action was asked of it.
     assert!(rig.home.try_iter().next().is_none());
@@ -730,11 +749,19 @@ fn a_stale_or_refused_merge_is_never_used() {
     // Settings says why.
     let id = rig.ws.hosts[HOST].id.0;
     rig.ws.hosts[HOME].model.merged.remove(&id);
-    rig.ws.hosts[HOME]
-        .model
-        .merged_errors
-        .insert(id, "no layers here".into());
-    rig.ws.sync_merged();
+    // A refusal of an earlier merge, made from a keymap the host no longer has, says
+    // nothing about this one: it is not shown, and the merge still counts as pending.
+    let refused = |ws: &mut Workspace, key: &rex_rune::connection::keymap::MergeKey| {
+        let errors = &mut ws.hosts[HOME].model.merged_errors;
+        errors.insert(id, (key.clone(), "no layers here".into()));
+        ws.sync_merged();
+    };
+    refused(&mut rig.ws, &declaration.key);
+    assert_eq!(rig.ws.keymap_for(HOST).layer, Layer::Own);
+    assert!(rig.ws.keymap_problems().is_empty());
+    assert!(rig.ws.merge_pending(HOST));
+    refused(&mut rig.ws, &again.key);
+    assert!(!rig.ws.merge_pending(HOST));
     assert_eq!(rig.ws.keymap_for(HOST).layer, Layer::Own);
     assert_eq!(
         rig.ws.keymap_problems(),
@@ -843,6 +870,8 @@ fn the_switch_is_found_by_settings_search_saved_only_when_off_and_says_why_it_is
     rt.update(|s, tx| s.perform(Intent::Settings, tx));
     settle(&mut rt);
     rt.update(|s, _| {
+        // A filter left on the Shortcuts page would hide the section the hit opens.
+        s.shortcut_filter = rune::TextEdit::new("ctrl+g");
         s.settings_nav.search.text = "computer's Rex config".into();
         s.settings_search_changed();
     });
@@ -852,6 +881,7 @@ fn the_switch_is_found_by_settings_search_saved_only_when_off_and_says_why_it_is
     settle(&mut rt);
     click(&mut rt, "settings-hit:0");
     settle(&mut rt);
+    assert_eq!(rt.state.shortcut_filter.text, "");
     let switch = |rt: &Runtime<Workspace>| {
         rt.elements()
             .into_iter()
@@ -899,6 +929,10 @@ fn the_switch_is_found_by_settings_search_saved_only_when_off_and_says_why_it_is
         rt.state.settings.local_rex_config,
         "a disabled switch keeps the saved choice"
     );
+    // The footnote under it describes the layers in effect, which are the host's own now.
+    let layers = element_text(&rt, "shortcuts-layers").join("");
+    assert!(layers.contains("overrides the host's Rex configuration"));
+    assert!(!layers.contains("this computer's Rex config"));
     // No saved host is on this user's own socket.
     rt.update(|s, _| {
         s.home.endpoint = "unix:///nonexistent/no-such-home.sock".into();
@@ -956,4 +990,140 @@ fn home_shortcuts_draw() {
         settle(&mut rt);
         camera.snap(&mut rt, "home-origin-notes");
     }
+}
+
+#[test]
+fn a_stopped_home_keeps_no_merge_for_a_host_that_changed_or_left() {
+    let away = |ws: &mut Workspace| {
+        let model = &mut ws.hosts[HOME].model;
+        model.connected = false;
+        model.merged.clear();
+        ws.sync_merged();
+    };
+    let dropped = |home: &flume::Receiver<HostCommand>, host: u64| {
+        let sent: Vec<_> = home.try_iter().collect();
+        matches!(sent.as_slice(),
+            [HostCommand::DropMergedKeymap { for_host }] if *for_host == host)
+    };
+    // The host is still here with the keymap its merge was made from: the worker keeps
+    // the declaration and asks again by itself when this computer's server is back.
+    let (mut rig, declaration) = layered();
+    away(&mut rig.ws);
+    assert!(rig.home.try_iter().next().is_none());
+    // The host reconnects meanwhile: that declaration is about a keymap it no longer has.
+    rig.ws.hosts[HOST].model.connection_epoch += 1;
+    rig.ws.sync_merged();
+    assert!(dropped(&rig.home, declaration.for_host));
+
+    // The host is removed while this computer's server is away: its bindings must not be
+    // sent again when the server comes back.
+    let (mut rig, declaration) = layered();
+    away(&mut rig.ws);
+    rig.ws.settings.hosts.remove(HOST);
+    drop(rig.ws.hosts.remove(HOST));
+    rig.ws.active = 0;
+    rig.ws.sync_merged();
+    assert!(dropped(&rig.home, declaration.for_host));
+    let home = home_reply(&rig.ws);
+    answered(&mut rig.ws, 0, home);
+    assert!(declared(&rig.home).is_empty());
+}
+
+#[test]
+fn a_problem_on_the_hosts_layer_names_the_host_not_the_layer() {
+    let mut rig = rig();
+    let (mut host, home) = (host_reply(&rig.ws), home_reply(&rig.ws));
+    // The host's config binds an action this client names but cannot run.
+    host.bindings.insert(
+        0,
+        from(
+            Binding::new(["ctrl+n"], "pane.move_to_new_tab"),
+            "init.lua:4",
+        ),
+    );
+    answered(&mut rig.ws, HOST, host);
+    answered(&mut rig.ws, HOME, home.clone());
+    let declaration = declared(&rig.home).pop().expect("one merge");
+    let reply = merged(&declaration, &home, home_config());
+    resolved(&mut rig.ws, &declaration, reply);
+    // As a wake of this computer's worker applies its result.
+    let result = rig.ws.hosts[HOME]
+        .model
+        .merged
+        .get_mut(&declaration.for_host);
+    actions::diagnose_compatibility(&mut Arc::make_mut(result.unwrap()).resolved);
+    let problems = rig.ws.keymap_problems();
+    assert!(
+        problems
+            .iter()
+            .any(|line| line.starts_with("devbox's Rex config: ")),
+        "{problems:?}"
+    );
+    assert!(problems.iter().all(|line| !line.starts_with("host:")));
+}
+
+#[test]
+fn a_pending_merge_holds_back_the_hosts_own_shortcut_problems() {
+    // devbox's own reply warns that a shortcuts.json removal found nothing, because the
+    // binding it removes is in this computer's config.
+    let warned = |ws: &Workspace| {
+        let mut reply = host_reply(ws);
+        reply.diagnostics.push(rexrs::api::client::Diagnostic {
+            severity: "warning".into(),
+            source: Some("settings".into()),
+            message: "nothing is bound to \"ctrl+a c\"".into(),
+            action: None,
+            key: Some("ctrl+a c".into()),
+            mode: None,
+        });
+        reply
+    };
+    // A worker's wake for host `index`, with the model the test set up.
+    let wake = |ws: &mut Workspace, index: usize| {
+        let model = ws.hosts[index].model.clone();
+        *ws.hosts[index].connection.model.lock().unwrap() = model;
+        ws.sync_host(ws.hosts[index].id, &mut rune::Tx::default());
+    };
+    let toasts = |ws: &Workspace| {
+        let notices = ws.notices.iter();
+        notices
+            .filter(|notice| notice.text.contains("shortcut problem"))
+            .count()
+    };
+    // Without the layer the warning is the keymap's, and is announced as it always was.
+    let mut off = rig();
+    off.ws.settings.local_rex_config = false;
+    let host = warned(&off.ws);
+    answered(&mut off.ws, HOST, host);
+    wake(&mut off.ws, HOST);
+    assert_eq!(toasts(&off.ws), 1);
+
+    // With it, the host answers before this computer's server has resolved the merge.
+    let mut rig = rig();
+    let (host, home) = (warned(&rig.ws), home_reply(&rig.ws));
+    answered(&mut rig.ws, HOME, home.clone());
+    answered(&mut rig.ws, HOST, host);
+    assert!(rig.ws.merge_pending(HOST));
+    wake(&mut rig.ws, HOST);
+    assert_eq!(
+        toasts(&rig.ws),
+        0,
+        "the host's reply is about to be replaced"
+    );
+    // The merge lands clean: the removal found this computer's binding. Nothing to say.
+    let declaration = declared(&rig.home).pop().expect("one merge");
+    let reply = merged(&declaration, &home, home_config());
+    resolved(&mut rig.ws, &declaration, reply);
+    wake(&mut rig.ws, HOME);
+    wake(&mut rig.ws, HOST);
+    assert!(!rig.ws.merge_pending(HOST));
+    assert_eq!(toasts(&rig.ws), 0);
+    // A merge that does report a problem is announced when it arrives, on a wake of this
+    // computer's worker, under the host's name.
+    let mut reply = merged(&declaration, &home, home_config());
+    reply.diagnostics = warned(&rig.ws).diagnostics;
+    resolved(&mut rig.ws, &declaration, reply);
+    wake(&mut rig.ws, HOME);
+    assert_eq!(toasts(&rig.ws), 1);
+    assert!(rig.ws.notices.iter().any(|n| n.text.contains("on devbox")));
 }

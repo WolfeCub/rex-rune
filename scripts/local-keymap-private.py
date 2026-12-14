@@ -301,7 +301,10 @@ def run(rex, binary, parent, out):
         ok("a built-in default with arguments still works over both configs")
         desk.capture(window, "2-host-config")
 
-        # 3. laptop stops: its keys go, devbox's stay, and nothing starts it again.
+        # 3. laptop stops: its keys go, devbox's stay, and nothing starts it again. Its
+        # sessions are counted first: the restart below begins with none, whatever happened.
+        assert laptop.sessions() == [], "a session was created on laptop"
+        ok("laptop has no sessions before it is stopped")
         laptop.stop()
         time.sleep(1.0)
         desk.key("ctrl+g")

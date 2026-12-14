@@ -16,6 +16,7 @@ use super::{
     actions::{self, Scope, Unreachable},
     workspace::{HostId, HostState, Workspace},
 };
+use rex_rune::connection::{HostModel, keymap::Merged};
 use rex_rune::{
     connection::{
         HostCommand,
@@ -118,6 +119,21 @@ impl Unavailable {
     }
 }
 
+/// `host`'s merge on the home worker, while it is the one `plan` asks for and was resolved
+/// over the home config `base` is from: a reload asks again.
+fn merged_for<'a>(
+    home: &'a HostModel,
+    base: &Snapshot,
+    plan: &Plan,
+    host: HostId,
+) -> Option<&'a Arc<Merged>> {
+    home.merged.get(&host.0).filter(|merged| {
+        merged.key == plan.key
+            && merged.reply.config.instance_id == base.reply.config.instance_id
+            && merged.reply.config.hash == base.reply.config.hash
+    })
+}
+
 fn own(host: &HostState, generation: u64) -> Option<&Arc<Snapshot>> {
     host.model
         .keymap
@@ -217,12 +233,7 @@ pub(super) fn effective<'a>(
     if plan.chain.is_none() {
         return layered(&base.resolved, &base.reply, homes, None);
     }
-    // Current only over the home config the base map is from: a reload asks again.
-    match home_model.merged.get(&host.id.0).filter(|merged| {
-        merged.key == plan.key
-            && merged.reply.config.instance_id == base.reply.config.instance_id
-            && merged.reply.config.hash == base.reply.config.hash
-    }) {
+    match merged_for(home_model, base, plan, host.id) {
         Some(merged) => layered(
             &merged.resolved,
             &merged.reply,
@@ -347,16 +358,25 @@ impl Workspace {
                 self.home.sent.insert(*id, plan.key.clone());
             }
         }
-        let plans = &self.home.plans;
+        // While home is away its worker keeps a declaration only for a host that is still
+        // here with the keymap the declaration was made from: anything else it would ask
+        // again on reconnect is another host's bindings sent for nothing.
+        let (plans, hosts) = (&self.home.plans, &self.hosts);
+        let still_current = |id: &HostId, key: &MergeKey| {
+            let host = hosts.iter().find(|host| host.id == *id);
+            host.is_some_and(|host| {
+                own(host, generation).is_some_and(|k| key.is(k, host.model.connection_epoch))
+            })
+        };
         let stale: Vec<HostId> = self
             .home
             .sent
-            .keys()
-            .filter(|id| match (ready, plans.get(*id)) {
+            .iter()
+            .filter(|(id, key)| match (ready, plans.get(*id)) {
                 (Some(_), plan) => plan.is_none_or(|plan| plan.chain.is_none()),
-                (None, _) => home.is_none(),
+                (None, _) => home.is_none() || !still_current(id, key),
             })
-            .copied()
+            .map(|(id, _)| *id)
             .collect();
         for id in stale {
             self.home.sent.remove(&id);
@@ -403,6 +423,10 @@ impl Workspace {
                 Some(file) if layered && chain::origin(source) == Origin::Home => {
                     format!("This computer's Rex config, {file}: {}", found.message)
                 }
+                // The layer's name is the client's, not something a person wrote.
+                Some(chain::HOST_LAYER) if layered => {
+                    format!("{label}'s Rex config: {}", found.message)
+                }
                 _ => format!("{}: {}", source.unwrap_or("keymap"), found.message),
             });
         }
@@ -438,6 +462,28 @@ impl Workspace {
         lines
     }
 
+    /// Whether host `index` is waiting for the home worker's answer to its merge: one was
+    /// asked for and neither its result nor its refusal is in. Until then the host's own
+    /// reply is in effect, and what it says of `shortcuts.json` may not hold for long.
+    pub(super) fn merge_pending(&self, index: usize) -> bool {
+        let Some((home, base)) = ready(
+            &self.hosts,
+            &self.settings,
+            &self.home,
+            self.keymap_generation,
+        ) else {
+            return false;
+        };
+        let id = self.hosts[index].id;
+        let Some(plan) = (self.home.plans.get(&id)).filter(|plan| plan.chain.is_some()) else {
+            return false;
+        };
+        let model = &self.hosts[home].model;
+        let refused = model.merged_errors.get(&id.0);
+        merged_for(model, base, plan, id).is_none()
+            && refused.is_none_or(|(key, _)| *key != plan.key)
+    }
+
     /// Why this computer's config is not layered over the host on screen although it could
     /// be: the home server refused the merge, so the host keeps its own keymap.
     fn merge_error(&self) -> Option<String> {
@@ -449,8 +495,15 @@ impl Workspace {
         )?
         .0;
         let id = self.hosts[self.active].id;
-        self.home.plans.get(&id)?.chain.as_ref()?;
-        let error = self.hosts[home].model.merged_errors.get(&id.0)?;
+        let plan = self
+            .home
+            .plans
+            .get(&id)
+            .filter(|plan| plan.chain.is_some())?;
+        // Only the refusal of the merge now asked for: an older one is about a keymap
+        // the host no longer has.
+        let (_, error) = (self.hosts[home].model.merged_errors.get(&id.0))
+            .filter(|(key, _)| *key == plan.key)?;
         Some(format!(
             "This computer's Rex config is not applied to sessions on {}: {error}",
             self.settings.hosts[self.active].label

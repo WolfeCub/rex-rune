@@ -1016,6 +1016,12 @@ impl Workspace {
         }
         self.process_prompt_events(index, prompt_events, tx);
         self.announce_keymap_problems(index);
+        if self.home_index() == Some(index) {
+            // A merge that just arrived is another host's keymap, and its problems.
+            for other in (0..self.hosts.len()).filter(|other| *other != index) {
+                self.announce_keymap_problems(other);
+            }
+        }
         let now = std::time::Instant::now();
         self.poll_remote_navigation(now);
         self.poll_remote_mutes(now);
@@ -1407,6 +1413,10 @@ impl Workspace {
                 .as_ref()
                 .is_none_or(|snapshot| snapshot.generation != self.keymap_generation)
         {
+            return;
+        }
+        // The host's own reply is about a keymap that is about to be replaced.
+        if self.merge_pending(index) {
             return;
         }
         // What the server said of the keymap in effect for this host's sessions, which is

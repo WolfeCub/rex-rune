@@ -2603,3 +2603,86 @@ fn the_files_section_names_each_servers_config() {
     assert!(!has(&rt, "home-shortcuts-path"));
     assert!(has(&rt, "server-shortcuts-path"));
 }
+
+/// Round 3 (finding 1 by pointer): Commands filtered to devbox's Reload or Copy while a move
+/// to devbox is pending, the pointer rests on devbox's row, the move fails and this computer
+/// is on screen again. Enter is refused: the row the pointer chose is devbox's, never the
+/// row of this computer's that took its place.
+#[test]
+fn a_hovered_row_never_turns_devboxs_reload_into_this_computers() {
+    hovered_then_moved_back("reload config", "Reload devbox's Rex config", "reload");
+}
+
+#[test]
+fn a_hovered_row_never_turns_devboxs_copy_into_this_computers() {
+    hovered_then_moved_back("config file path", "Copy devbox's config file path", "copy");
+}
+
+fn hovered_then_moved_back(query: &str, devbox: &str, verb: &str) {
+    let (mut rig, _) = layered();
+    with_paths(&mut rig);
+    let (sessions, views) = (
+        rig.ws.hosts[HOST].model.sessions.clone(),
+        rig.ws.hosts[HOST].model.views.clone(),
+    );
+    let home = &mut rig.ws.hosts[HOME].model;
+    (home.sessions, home.views, home.selected) = (sessions, views, Some("s".into()));
+    rig.ws.observe_navigation();
+    rig.ws.active = HOME;
+    rig.ws.observe_navigation();
+    let mut rt = runtime_at(rig.ws, (1200., 800.));
+    let clipboard = rune::clipboard::memory();
+    clipboard.set_text("unchanged");
+    rt.use_clipboard(&clipboard);
+    rt.update(|s, tx| s.navigate_history(-1, tx));
+    assert_eq!(rt.state.active, HOST);
+    rt.update(|s, _| {
+        s.picker(false);
+        s.panel.as_mut().unwrap().inputs[0] = rune::TextEdit::new(query);
+        s.query_changed();
+    });
+    settle(&mut rt);
+    let at = |rt: &Runtime<Workspace>, label: &str| {
+        (rt.state.entries().iter())
+            .position(|e| e.label == label)
+            .unwrap_or_else(|| panic!("no {label}"))
+    };
+    // The keyboard is on another row; the pointer then rests on devbox's.
+    let devbox_at = at(&rt, devbox);
+    let other = (0..rt.state.entries().len())
+        .find(|i| *i != devbox_at)
+        .unwrap();
+    rt.update(|s, _| s.select_row(other));
+    settle(&mut rt);
+    let key = format!("entry:{devbox_at}");
+    let [x, y, w, h] = (rt.elements().into_iter())
+        .find(|e| !e.exiting && e.key.as_deref() == Some(key.as_str()))
+        .expect("devbox's row is drawn")
+        .rect;
+    rt.pointer_move(x + w / 2., y + h / 2.);
+    settle(&mut rt);
+    assert_eq!(rt.state.panel.as_ref().unwrap().selected, devbox_at);
+    // The move fails: this computer is on screen, and its own row now has that place.
+    rt.update(|s, _| {
+        let pending = s.navigation.pending.as_ref().unwrap().id;
+        s.hosts[HOST].model.navigation_result = Some((pending, false));
+        s.observe_navigation();
+    });
+    assert_eq!(rt.state.active, HOME);
+    let now = rt.state.entries()[devbox_at].label.clone();
+    assert!(now.contains("this computer's"), "{now}");
+    rt.update(|s, _| s.notices.clear());
+    press(&mut rt, Key::Enter);
+    assert_eq!(
+        reloads(&rig.home),
+        [0u64; 0],
+        "{verb}: this computer was reloaded"
+    );
+    assert_eq!(reloads(&rig.host), [0u64; 0], "{verb}");
+    assert_eq!(clip(&clipboard).as_deref(), Some("unchanged"), "{verb}");
+    assert_eq!(
+        texts(&rt.state),
+        ["That row is no longer in the list. Nothing was changed."],
+        "{verb}"
+    );
+}

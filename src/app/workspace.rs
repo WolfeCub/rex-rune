@@ -3541,7 +3541,21 @@ impl Workspace {
             .collect();
         if panel.is_list() {
             let entries = self.entries();
-            let Some(index) = self.highlighted_row(&entries) else {
+            // A Reload or Copy row runs only as the row chosen, never by its place alone.
+            let by_identity = matches!(&panel.row, Some((at, _)) if *at == panel.selected);
+            let by_place = |index: &usize| {
+                !by_identity
+                    && entries.get(*index).is_some_and(|entry| {
+                        matches!(
+                            entry.action,
+                            Intent::Command(super::commands::Run::Config(_))
+                        )
+                    })
+            };
+            let Some(index) = self
+                .highlighted_row(&entries)
+                .filter(|index| !by_place(index))
+            else {
                 self.inform("That row is no longer in the list. Nothing was changed.");
                 return;
             };

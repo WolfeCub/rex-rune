@@ -57,8 +57,8 @@ client, launcher and icons, never the `rex` server.
   one confirmed start. Failed input pauses and is never replayed.
 - **Terminal emulation.** Ghostty decoding, snapshot restore, physical-layout
   keys, dead keys and IME, bracketed paste, mouse reporting, scrollback,
-  cursor/underline/overline styles, device-pixel box drawing, static Kitty
-  graphics and synchronized output.
+  cursor/underline/overline styles, an optional cursor blink (off by default),
+  device-pixel box drawing, static Kitty graphics and synchronized output.
 - **Search, prompts and links.** `Ctrl Shift F` searches screen and scrollback;
   `Ctrl Shift Up/Down` moves between shell prompt marks without sending input.
   Ctrl+click (⌘-click) opens http, https, ftp and mailto links with a target

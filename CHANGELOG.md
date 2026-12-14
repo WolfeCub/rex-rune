@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- **Cursor blink.** Settings → Terminal → Cursor has a **Blink speed**: Off (the default), Slow, Normal, Fast or Custom, which takes one blink's length from 400 to 10,000 ms. The cursor of the pane you type in blinks, in step with the Cursor preview. It is drawn at once when you type, when it moves and when its row changes. A program that asks for a steady cursor keeps it unless **Force style** is on. Hollow cursors, copy mode's cursor and hidden cursors stay steady, and nothing blinks in an unfocused or covered window or while the system asks for reduced motion. With Blink speed Off nothing changes and no timer runs. Thanks to [@petolofsson](https://github.com/petolofsson) for the implementation this is built on ([#362](https://github.com/shuv1337/rex-rune/issues/362)); it was also asked for in [#50](https://github.com/shuv1337/rex-rune/issues/50) and [#377](https://github.com/shuv1337/rex-rune/issues/377).
+
 ### Changed
 
 - Rune advances 89 commits from `1830f3f9` to `8de8c1c3`. While a window is covered, Rune sends routine changes to active screen readers at most once a second without redrawing the window ([#6957](https://github.com/anomalyco/rune/pull/6957)). On X11, new windows request keyboard focus when they appear ([#6970](https://github.com/anomalyco/rune/pull/6970)). On Macs, Rune restores smooth motion when a 120 Hz ProMotion display gets stuck at a lower frame rate ([#6852](https://github.com/anomalyco/rune/pull/6852)).

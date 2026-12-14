@@ -20,6 +20,8 @@ mod command_tests;
 mod compatibility_tests;
 #[path = "copy_mode_tests.rs"]
 mod copy_mode_tests;
+#[path = "cursor_blink_tests.rs"]
+mod cursor_blink_tests;
 #[path = "directory_tests.rs"]
 mod directory_tests;
 #[path = "hot_path_bench_tests.rs"]

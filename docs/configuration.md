@@ -516,7 +516,16 @@ declared theme's background.
 
 Headed cards include steady typography, cursor and selection previews. Cursor
 style chooses Block, Bar or Underline as the local default; explicit program
-requests win unless **Force style** is on. **Copy on selection** and **Primary
+requests win unless **Force style** is on. **Blink speed** is Off by default;
+Slow, Normal and Fast blink the cursor of the pane with the keyboard once every
+1.6, 1.2 or 0.8 seconds (half on, half off), and Custom adds a **Blink cycle**
+field of 400 to 10,000 ms. The cursor is drawn at once when you type, when it
+moves and when its row changes. A program that asks for a steady cursor
+(DECSCUSR 2, 4 or 6) keeps it unless **Force style** is on. Hollow cursors, copy
+mode's cursor and hidden cursors never blink, and nothing blinks in an unfocused
+or covered window or while the system asks for reduced motion. Rex saves `terminal.cursor_blink`
+(`slow`, `normal`, `fast` or `custom`) only when it is not Off, and
+`terminal.cursor_blink_ms` only when it is not 1200. **Copy on selection** and **Primary
 selection** work as described in [Terminal, search, selection and
 clipboard](terminal.md#selection-and-local-history); both default off. Selection
 foreground/background each offer Theme, Cell foreground and Cell background; equal

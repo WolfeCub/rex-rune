@@ -8,8 +8,11 @@ content, colours and split geometry; the client never recolours output locally.
 
 - **Cursor shapes** chosen by programs with DECSCUSR (block, bar or underline) in
   the focused pane; other panes show a hollow block. Settings → Terminal can
-  choose a local default or **Force style** over program requests. Blinking
-  cursors draw steadily: terminal content does not animate.
+  choose a local default or **Force style** over program requests. The cursor
+  is steady unless **Blink speed** is set
+  ([Configuration](configuration.md#terminal-display-selection-and-fonts)); a
+  program that asks for a steady cursor (DECSCUSR 2, 4 or 6) keeps it, and a
+  program cannot turn blinking on. No other terminal content animates.
 - **Underline styles** (single, double, curly, dotted and dashed) and colours that
   programs set with SGR 4:x and 58, and overlines (SGR 53).
 - **Box-drawing and block elements** (U+2500–U+259F) are drawn as shapes on whole

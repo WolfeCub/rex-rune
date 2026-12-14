@@ -9,6 +9,7 @@ mod bindings;
 mod commands;
 mod compatibility;
 mod copy_mode;
+mod cursor_blink;
 mod dialogs;
 mod directory;
 mod discover;
@@ -141,6 +142,8 @@ pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
     let insets = cx.chrome_insets();
     s.window_state
         .set(window_controls::WindowState::of(cx, maximized));
+    // The poll that steps the cursor's blink has no view context to ask.
+    s.cursor_blink.reduced_motion.set(cx.is_reduced_motion());
     if s.unified_title {
         // The title row grows with the interface zoom, and the traffic lights stay centred in it.
         cx.titlebar_height(platform::chrome::TITLE_ROW * scale);
@@ -355,7 +358,7 @@ fn poll(s: &mut Workspace, clock: f64, tx: &mut Tx) -> bool {
     let settings_changed = s.poll_settings(now, tx);
     let prompts_changed = s.poll_prompts(now, tx);
     let focus_history_changed = s.poll_focus_history(now, tx);
-    let toolbar_changed = toolbar_reveal::poll(s, clock);
+    let toolbar_changed = toolbar_reveal::poll(s, clock) | s.poll_cursor_blink(clock, tx);
     let mut changed = s.poll_navigation(now, tx)
         || remote_changed
         || updates_changed

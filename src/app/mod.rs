@@ -55,6 +55,7 @@ mod program_resume;
 mod prompts;
 mod recorder;
 mod remote;
+mod rex_config;
 mod select_copy;
 mod settings_kit;
 mod settings_nav;

@@ -205,6 +205,10 @@ pub enum Run {
     /// A named action of this computer's Rex config, run on this computer's server for the
     /// session and pane on screen, which are on another host.
     HomeAction(String),
+    /// Reload this computer's server's Rex config, whichever host is on screen.
+    ReloadHomeConfig,
+    /// Copy the config file path this computer's server reported.
+    CopyHomeConfigPath,
 }
 
 impl Run {
@@ -235,6 +239,16 @@ impl Run {
                 );
             }
             Run::HomeAction(name) => s.run_home_action(name, None, "palette"),
+            // This computer's server is the saved host on this user's own socket, whatever
+            // is on screen now; with none saved there is nothing to act on.
+            Run::ReloadHomeConfig => match s.home_index() {
+                Some(home) => s.reload_rex_config(home),
+                None => s.notify(super::home::Unavailable::NoHost.reason()),
+            },
+            Run::CopyHomeConfigPath => match s.home_index() {
+                Some(home) => s.copy_rex_config_path(home, tx),
+                None => s.notify(super::home::Unavailable::NoHost.reason()),
+            },
         }
     }
 }
@@ -1457,18 +1471,9 @@ impl Workspace {
                 .keywords("about build clipboard"),
             Command::action("app.copy_debug", G, "Copy debug info", about::COPY_DEBUG)
                 .keywords("about diagnostics support clipboard"),
-            Command::action(
-                "app.config_reload",
-                G,
-                "Reload config",
-                "client.config.reload",
-            ),
-            Command::action(
-                "app.config_path",
-                G,
-                "Copy config file path",
-                "client.config.copy_path",
-            ),
+        ]);
+        rows.extend(self.config_commands());
+        rows.extend([
             Command::action("app.mode_exit", G, "Exit key mode", "client.mode.exit"),
             Command::action(
                 "app.mode_exit_all",
@@ -1479,6 +1484,57 @@ impl Workspace {
             Command::new("app.close", G, "Close app", Intent::Command(Run::CloseApp))
                 .detail("Programs keep running")
                 .keywords("quit exit window"),
+        ]);
+        rows
+    }
+
+    /// Reload config and Copy config file path, each naming whose config it acts on: the
+    /// host on screen's, and this computer's while its config is to be layered here (#379).
+    fn config_commands(&self) -> Vec<Command> {
+        use Group::App as G;
+        let owner = self.config_owner(self.active);
+        let mut rows = vec![
+            Command::action(
+                "app.config_reload",
+                G,
+                format!("Reload {owner} Rex config"),
+                "client.config.reload",
+            )
+            .keywords("reload config init.lua lua"),
+            Command::action(
+                "app.config_path",
+                G,
+                format!("Copy {owner} config file path"),
+                "client.config.copy_path",
+            )
+            .keywords("copy config path init.lua clipboard"),
+        ];
+        let Some(home) = self.home_config_index() else {
+            return rows;
+        };
+        let running = self.hosts[home].model.connected;
+        let not_running = "This computer's Rex server is not running";
+        rows.extend([
+            Command::new(
+                "app.config_reload_home",
+                G,
+                "Reload this computer's Rex config",
+                Intent::Command(Run::ReloadHomeConfig),
+            )
+            .blocked_by((!running).then_some(not_running))
+            .keywords("reload config init.lua lua local"),
+            Command::new(
+                "app.config_path_home",
+                G,
+                "Copy this computer's config file path",
+                Intent::Command(Run::CopyHomeConfigPath),
+            )
+            .blocked_by(match self.reported_config_path(home) {
+                Some(_) => None,
+                None if running => Some("Its keymap has not arrived"),
+                None => Some(not_running),
+            })
+            .keywords("copy config path init.lua clipboard local"),
         ]);
         rows
     }

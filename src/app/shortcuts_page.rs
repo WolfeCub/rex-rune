@@ -1039,12 +1039,32 @@ fn problems_and_files(s: &Workspace, sections: &mut Vec<El>) {
         )
     };
     let mut files = Vec::new();
+    // Each server's config file, named for whose it is (#379). A host's name keeps its case.
     if let Some(snapshot) = s.keymap_snapshot() {
+        let owner = if s.home_index() == Some(s.active) {
+            THIS_COMPUTER.to_owned()
+        } else {
+            format!("{} Rex config", s.config_owner(s.active))
+        };
         files.push(file(
-            "Server configuration",
+            &owner,
             "server-shortcuts-path",
             snapshot.reply.config.path.clone(),
             (!snapshot.reply.config.exists).then_some("server-shortcuts-missing"),
+        ));
+    }
+    let home = s.home_config_index();
+    let home_file = home.and_then(|home| {
+        let snapshot = s.hosts[home].model.keymap.as_deref()?;
+        let path = s.reported_config_path(home)?;
+        Some((path.to_owned(), snapshot.reply.config.exists))
+    });
+    if let Some((path, exists)) = home_file {
+        files.push(file(
+            THIS_COMPUTER,
+            "home-shortcuts-path",
+            path,
+            (!exists).then_some("home-shortcuts-missing"),
         ));
     }
     files.push(file(

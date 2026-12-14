@@ -16,8 +16,11 @@ are sent with xdotool and every result is read back from the servers:
      and laptop's custom actions run for devbox's session, by key and from Commands, with
      their calls made on devbox (a split, rex.exec.session, and a refused method that
      fails in Lua with a clear error);
-  2. devbox gets a config: its binding on a free key runs devbox's own action, a key both
-     bind does what laptop's config says, and the built-in defaults still work;
+  2. devbox gets a config, which the client reloads from Commands ("Reload devbox's Rex
+     config"): its binding on a free key runs devbox's own action, a key both bind does what
+     laptop's config says, and the built-in defaults still work. Copy config file path
+     copies each server's reported path, by its own Commands row, and laptop's config is
+     changed and reloaded from its own row ("Reload this computer's Rex config");
   3. laptop is stopped: devbox keeps its own keys, the client stays up and starts nothing;
      laptop is started again and its keys come back;
   4. with the switch off in workspace.json, devbox has only its own keys.
@@ -28,7 +31,8 @@ run made is removed when it ends.
 
     python3 scripts/local-keymap-private.py [--rex PATH] [--tmp DIR] [--out DIR]
 
-Requires Xvfb, openbox, xdotool and ImageMagick's import. --out keeps the log and captures.
+Requires Xvfb, openbox, xdotool, ImageMagick's import and Python's tkinter (to read the
+private display's clipboard). --out keeps the log and captures.
 """
 import argparse
 import importlib.util
@@ -41,6 +45,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tkinter
 
 ROOT = Path(__file__).resolve().parent.parent
 SHELL = {"block": {"flavor": "com.superlogical.terminal.shell"}}
@@ -79,6 +84,9 @@ rex.bind("ctrl+alt+s", "home_split")
 rex.bind("ctrl+alt+x", "home_exec")
 rex.bind("ctrl+alt+r", "home_refused")
 """
+
+# What laptop's config gains before the client reloads it from Commands.
+LAPTOP_RELOADED = LAPTOP + 'rex.bind("ctrl+alt+n", "client.tab.new")\n'
 
 DEVBOX = r"""
 local function label(name, text)
@@ -156,11 +164,6 @@ class Server:
             [str(self.rex), "--autostart=false", "--server", self.endpoint, "api", "call",
              method, json.dumps(payload)], env=self.env, text=True, timeout=30))
 
-    def reload(self):
-        subprocess.run([str(self.rex), "--autostart=false", "--server", self.endpoint,
-                        "config", "reload"], env=self.env, check=True, timeout=30,
-                       stdout=subprocess.DEVNULL)
-
     def sessions(self):
         return self.api("session.list").get("sessions") or []
 
@@ -215,6 +218,7 @@ def run(rex, binary, parent, out):
     laptop = Server(rex, root, "laptop", Path(client["XDG_RUNTIME_DIR"]) / "rex/server.sock")
     devbox = Server(rex, root, "devbox", root / "devbox/rex.sock")
     desk = None
+    board = None
     window = None
     try:
         laptop.config.write_text(LAPTOP)
@@ -283,11 +287,28 @@ def run(rex, binary, parent, out):
             wait(lambda: len(devbox.app_clients()) == 1, "the client did not attach to devbox")
             return app, found
 
+        def command(words):
+            """Choose the Commands row these words find first."""
+            desk.key("ctrl+shift+p")
+            time.sleep(0.8)
+            desk.type(words)
+            time.sleep(0.5)
+            desk.key("Return")
+
+        def clipboard():
+            board.update()
+            try:
+                return board.selection_get(selection="CLIPBOARD")
+            except tkinter.TclError:
+                return None
+
         def quit_client(app):
             accept.stop_owned(app)
             wait(lambda: not devbox.app_clients(), "the client did not leave devbox")
 
         desk = accept.Desktop("1280x900")
+        board = tkinter.Tk(screenName=desk.display)
+        board.withdraw()
         app, window = launch()
         wait(lambda: len(laptop.app_clients()) == 1, "the client did not attach to laptop")
         time.sleep(1.5)
@@ -332,11 +353,15 @@ def run(rex, binary, parent, out):
         ok("laptop's actions created no session on laptop")
         desk.capture(window, "1b-home-actions")
 
-        # 2. devbox gets a config of its own.
+        # 2. devbox gets a config of its own, which the client asks devbox to reload. Until
+        # it does, Ctrl J is the terminal's own key (a newline), so pressing it does no harm.
         devbox.config.write_text(DEVBOX)
-        devbox.reload()
-        # The client hears of the new config a moment later. Until then Ctrl J is the
-        # terminal's own key (a newline), so pressing it early does no harm.
+        time.sleep(1.5)
+        desk.key("ctrl+j")
+        time.sleep(1.5)
+        assert view().get("label") != "devbox-free", "devbox's config applied before a reload"
+        command("Reload devbox's Rex config")
+        # The client hears of the new config a moment later.
         for _ in range(5):
             time.sleep(1.0)
             desk.key("ctrl+j")
@@ -345,6 +370,7 @@ def run(rex, binary, parent, out):
                 break
         assert view().get("label") == "devbox-free", \
             "devbox's own action did not run from its free key"
+        ok("Reload devbox's Rex config, from Commands, reloads devbox's config")
         ok("devbox's binding on a free key runs devbox's own action on devbox")
         time.sleep(1.5)
         new_tab(["ctrl+g"], "a key both configs bind does what laptop's says")
@@ -358,6 +384,33 @@ def run(rex, binary, parent, out):
         wait(lambda: panes() == before + 1, "the built-in Split right did not split")
         ok("a built-in default with arguments still works over both configs")
         desk.capture(window, "2-host-config")
+
+        # 2b. Copy config file path, for each server by its own row: the path it reported.
+        for words, server in (("Copy devbox's config file path", devbox),
+                              ("Copy this computer's config file path", laptop)):
+            board.clipboard_clear()
+            board.clipboard_append("unchanged")
+            board.update()
+            command(words)
+            wait(lambda: clipboard() == str(server.config),
+                 f"{words} copied {clipboard()!r}, not {server.config}")
+            ok(f"{words} copies {server.name}'s reported config path")
+        # Reload this computer's Rex config: laptop's new key works only after its row.
+        laptop.config.write_text(LAPTOP_RELOADED)
+        time.sleep(1.5)
+        no_new_tab(["ctrl+alt+n"], "laptop's new key does nothing before a reload")
+        command("Reload this computer's Rex config")
+        before = tabs()
+        for _ in range(5):
+            time.sleep(1.0)
+            desk.key("ctrl+alt+n")
+            time.sleep(0.5)
+            if tabs() > before:
+                break
+        assert tabs() == before + 1, "laptop's new key did not work after its reload"
+        ok("Reload this computer's Rex config, from Commands, reloads laptop's config")
+        assert laptop.sessions() == [], "a session was created on laptop"
+        desk.capture(window, "2b-reload-and-copy")
 
         # 3. laptop stops: its keys go, devbox's stay, and nothing starts it again. Its
         # sessions are counted first: the restart below begins with none, whatever happened.
@@ -419,6 +472,8 @@ def run(rex, binary, parent, out):
                 print(f"--- {name}\n{path.read_text()[-3000:]}", file=sys.stderr)
         raise
     finally:
+        if board is not None:
+            board.destroy()
         if desk is not None:
             desk.close()
         laptop.stop()

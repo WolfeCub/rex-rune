@@ -606,6 +606,20 @@ pub const ACTION_NOT_ALIGNED: &str =
 /// What the person is told when the server took a stop request.
 const STOP_ACCEPTED: &str = "Server stop accepted. Rex Rune will not start it again.";
 
+/// How a person's Reload config ([`HostCommand::ReloadConfig`]) ended. The worker does not
+/// know whose server it is; the UI names it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ConfigReload {
+    /// The server reloaded its config.
+    Reloaded,
+    /// The server answered with an error, as shown to a person.
+    Refused(String),
+    /// Not sent: the connection it was asked on had ended.
+    NotSent,
+    /// Sent, but the connection dropped before the reply, so it may have run.
+    Lost,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct VisibleWindow {
     pub session: String,
@@ -660,6 +674,9 @@ pub struct HostModel {
     pub connection_epoch: u64,
     /// Last explicit stop outcome, kept on Server settings as well as in the host notice.
     pub server_stop_result: Option<String>,
+    /// How the last Reload config sent to this host ended, until the UI takes it and names
+    /// the server in its notice.
+    pub config_reload: Option<ConfigReload>,
     /// A built-in Tailscale change is waiting for Rex on this connection; see [`tailscale`].
     pub tailscale_in_flight: bool,
     /// The last built-in Tailscale change's outcome on this connection, for Server settings.
@@ -1134,6 +1151,12 @@ pub enum HostCommand {
     },
     /// A person's confirmed, single attempt on this connection only. Never replayed.
     StopServer {
+        epoch: u64,
+    },
+    /// A person's Reload config for this host's server, on this connection only: the same
+    /// `server.config_reload` as ever, sent once and never retried. Its outcome is
+    /// [`HostModel::config_reload`].
+    ReloadConfig {
         epoch: u64,
     },
     /// A person's built-in Tailscale change on this connection only: one at a time, never
@@ -4345,6 +4368,9 @@ async fn run_host(
                     m.server_stop_result = m.notice.clone();
                 }),
                 HostCommand::Tailscale { .. } => tailscale::reject(shared, in_backoff),
+                HostCommand::ReloadConfig { .. } => {
+                    shared.update(|m| m.config_reload = Some(ConfigReload::NotSent));
+                }
                 HostCommand::ResizeLayer { .. } => shared.update(|m| {
                     m.notice = Some(crate::layers::Blocked::NotConnected.sentence());
                 }),
@@ -5327,6 +5353,28 @@ async fn handle_command(
             after_request(control, shared, workers, state, sweep, after_session).await?;
             if let Some(session) = after_session {
                 choose_requested_tab(shared, session, &chosen, &reply, before.as_ref());
+            }
+        }
+        HostCommand::ReloadConfig { epoch } => {
+            if epoch != shared.model.lock().expect("host model").connection_epoch {
+                shared.update(|m| m.config_reload = Some(ConfigReload::NotSent));
+                return Ok(CommandEffect::None);
+            }
+            // The request Reload config has always sent, with no session: one attempt.
+            match request(control, "server.config_reload", json!({})).await {
+                Ok(_) => {
+                    after_request(control, shared, workers, state, sweep, None).await?;
+                    shared.update(|m| m.config_reload = Some(ConfigReload::Reloaded));
+                }
+                Err(error) => {
+                    let api = error.downcast_ref::<rexrs::Error>().and_then(|e| e.api());
+                    let Some(api) = api else {
+                        shared.update(|m| m.config_reload = Some(ConfigReload::Lost));
+                        return Err(error);
+                    };
+                    let message = crate::download::display_text(&api.to_string());
+                    shared.update(|m| m.config_reload = Some(ConfigReload::Refused(message)));
+                }
             }
         }
         HostCommand::NewTerminal {

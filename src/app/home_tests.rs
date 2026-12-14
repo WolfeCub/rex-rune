@@ -12,6 +12,7 @@ use crate::app::{
 };
 use rex_rune::{
     connection::{
+        ConfigReload,
         keymap::{MergeDeclaration, Merged, Snapshot},
         relay,
     },
@@ -2009,4 +2010,323 @@ fn a_recorded_key_always_changes_the_action_the_person_chose() {
     assert_eq!(replaced(&rig.ws), Some(Some(vec!["ctrl+j".to_owned()])));
     type_and_save(&mut rig.ws, "ctrl+alt+j");
     assert_eq!(runs_after(&rig.ws, &before, "ctrl+alt+j"), "devbox");
+}
+
+/// What a worker was asked to reload, by connection epoch; keymap declarations aside, it is
+/// asked nothing else.
+fn reloads(worker: &flume::Receiver<HostCommand>) -> Vec<u64> {
+    worker
+        .try_iter()
+        .filter_map(|command| match command {
+            HostCommand::ReloadConfig { epoch } => Some(Some(epoch)),
+            HostCommand::Keymap(_)
+            | HostCommand::MergedKeymap(_)
+            | HostCommand::DropMergedKeymap { .. } => None,
+            _ => Some(None),
+        })
+        .map(|epoch| epoch.expect("only a reload"))
+        .collect()
+}
+
+fn config_rows(ws: &Workspace) -> Vec<(String, String, bool)> {
+    ws.commands()
+        .into_iter()
+        .filter(|row| row.id.starts_with("app.config"))
+        .map(|row| (row.id.into_owned(), row.entry.label, row.entry.enabled))
+        .collect()
+}
+
+fn texts(ws: &Workspace) -> Vec<String> {
+    ws.notices.iter().map(|n| n.text.clone()).collect()
+}
+
+/// Both servers' config paths, as each reported with its keymap.
+fn with_paths(rig: &mut Rig) {
+    for (index, path) in [
+        (HOST, "/srv/devbox/rex/init.lua"),
+        (HOME, "/home/me/rex/init.lua"),
+    ] {
+        let keymap = rig.ws.hosts[index].model.keymap.as_mut().unwrap();
+        Arc::make_mut(keymap).reply.config.path = path.into();
+    }
+}
+
+/// #379 PR 3: while this computer's config is layered over devbox, Commands offers Reload
+/// and Copy for both servers, each row and notice says whose, and each reaches only its own
+/// server's worker, once.
+#[test]
+fn reload_and_copy_for_both_servers_name_their_owner_and_reach_only_that_server() {
+    let (mut rig, _) = layered();
+    with_paths(&mut rig);
+    assert_eq!(
+        config_rows(&rig.ws),
+        [
+            (
+                "app.config_reload".into(),
+                "Reload devbox's Rex config".into(),
+                true
+            ),
+            (
+                "app.config_path".into(),
+                "Copy devbox's config file path".into(),
+                true
+            ),
+            (
+                "app.config_reload_home".into(),
+                "Reload this computer's Rex config".into(),
+                true
+            ),
+            (
+                "app.config_path_home".into(),
+                "Copy this computer's config file path".into(),
+                true
+            ),
+        ]
+    );
+    let row = |ws: &Workspace, id: &str| {
+        (ws.commands().into_iter())
+            .find(|row| row.id == id)
+            .expect(id)
+            .entry
+            .action
+    };
+    let mut rt = runtime(rig.ws);
+    let clipboard = rune::clipboard::memory();
+    rt.use_clipboard(&clipboard);
+
+    // This computer's: its worker alone, on its connection, once.
+    let action = row(&rt.state, "app.config_reload_home");
+    rt.update(|s, tx| s.perform(action, tx));
+    assert_eq!(reloads(&rig.home), [5]);
+    assert_eq!(reloads(&rig.host), [0u64; 0], "devbox is asked nothing");
+    // devbox's: its worker alone.
+    let action = row(&rt.state, "app.config_reload");
+    rt.update(|s, tx| s.perform(action, tx));
+    assert_eq!(reloads(&rig.host), [3]);
+    assert_eq!(reloads(&rig.home), [0u64; 0]);
+
+    // Copy takes only the path each server reported, and says whose it is.
+    let action = row(&rt.state, "app.config_path_home");
+    rt.update(|s, tx| s.perform(action, tx));
+    assert_eq!(
+        clipboard.text().as_deref().map(String::as_str),
+        Some("/home/me/rex/init.lua")
+    );
+    let action = row(&rt.state, "app.config_path");
+    rt.update(|s, tx| s.perform(action, tx));
+    assert_eq!(
+        clipboard.text().as_deref().map(String::as_str),
+        Some("/srv/devbox/rex/init.lua")
+    );
+    assert_eq!(
+        texts(&rt.state),
+        [
+            "Copied this computer's config file path.",
+            "Copied devbox's config file path."
+        ]
+    );
+    assert!(rig.host.try_iter().next().is_none() && rig.home.try_iter().next().is_none());
+
+    // Each outcome is said of the server it came from.
+    rt.update(|s, _| {
+        s.notices.clear();
+        s.config_reload_ended(HOME, ConfigReload::Reloaded);
+        s.config_reload_ended(HOST, ConfigReload::Refused("forbidden over HTTPS".into()));
+        s.config_reload_ended(HOME, ConfigReload::NotSent);
+    });
+    assert_eq!(
+        texts(&rt.state),
+        [
+            "Reloaded this computer's Rex config.",
+            "Could not reload devbox's Rex config: forbidden over HTTPS",
+            "Did not reload this computer's Rex config: its connection changed first. Nothing was retried.",
+        ]
+    );
+    rt.update(|s, _| {
+        s.notices.clear();
+        s.config_reload_ended(HOST, ConfigReload::Lost);
+    });
+    assert_eq!(
+        texts(&rt.state),
+        [
+            "Could not confirm the reload of devbox's Rex config: the connection dropped before Rex answered. Nothing was retried."
+        ]
+    );
+}
+
+/// A key bound to Reload config, from either config, reloads the session's host as it
+/// always has; this computer's server is reloaded only from its own row.
+#[test]
+fn a_reload_key_from_this_computers_config_reloads_the_sessions_host_only() {
+    let (mut rig, _) = layered();
+    actions::run(
+        &mut rig.ws,
+        "client.config.reload",
+        &Value::Null,
+        &mut rune::Tx::default(),
+    );
+    assert_eq!(reloads(&rig.host), [3]);
+    assert_eq!(reloads(&rig.home), [0u64; 0]);
+    let mut tx = rune::Tx::default();
+    actions::run(
+        &mut rig.ws,
+        "client.config.copy_path",
+        &Value::Null,
+        &mut tx,
+    );
+    assert_eq!(texts(&rig.ws), ["Copied devbox's config file path."]);
+}
+
+/// Off, or with this computer on screen, there is one Reload and one Copy, named for the
+/// server they act on, and the switch-off reload is the same single request as ever.
+#[test]
+fn off_or_on_this_computer_there_is_one_reload_and_copy_named_for_its_server() {
+    let (mut rig, _) = layered();
+    rig.ws.set_local_rex_config(false);
+    assert_eq!(
+        config_rows(&rig.ws),
+        [
+            (
+                "app.config_reload".into(),
+                "Reload devbox's Rex config".into(),
+                true
+            ),
+            (
+                "app.config_path".into(),
+                "Copy devbox's config file path".into(),
+                true
+            ),
+        ]
+    );
+    let action = (rig.ws.commands().into_iter())
+        .find(|row| row.id == "app.config_reload")
+        .unwrap()
+        .entry
+        .action;
+    rig.ws.perform(action, &mut rune::Tx::default());
+    assert_eq!(reloads(&rig.host), [3]);
+    assert_eq!(reloads(&rig.home), [0u64; 0]);
+
+    // This computer on screen: its rows are the host's own, said as this computer's.
+    rig.ws.set_local_rex_config(true);
+    rig.ws.active = HOME;
+    assert_eq!(
+        config_rows(&rig.ws),
+        [
+            (
+                "app.config_reload".into(),
+                "Reload this computer's Rex config".into(),
+                true
+            ),
+            (
+                "app.config_path".into(),
+                "Copy this computer's config file path".into(),
+                true
+            ),
+        ]
+    );
+    actions::run(
+        &mut rig.ws,
+        "client.config.reload",
+        &Value::Null,
+        &mut rune::Tx::default(),
+    );
+    assert_eq!(reloads(&rig.home), [5]);
+    assert_eq!(reloads(&rig.host), [0u64; 0]);
+}
+
+/// This computer's server not running: its rows stay, disabled with the reason, and running
+/// one anyway sends nothing and says so. Nothing is started.
+#[test]
+fn this_computers_rows_refuse_while_its_server_is_not_running() {
+    let (mut rig, _) = layered();
+    rig.ws.hosts[HOME].model.connected = false;
+    rig.ws.sync_merged();
+    let rows = rig.ws.commands();
+    let blocked = |id: &str| {
+        let row = rows.iter().find(|row| row.id == id).expect(id);
+        (row.entry.enabled, row.entry.detail.clone())
+    };
+    for id in ["app.config_reload_home", "app.config_path_home"] {
+        assert_eq!(
+            blocked(id),
+            (false, "This computer's Rex server is not running".into())
+        );
+    }
+    let mut tx = rune::Tx::default();
+    crate::app::commands::Run::ReloadHomeConfig.run(&mut rig.ws, &mut tx);
+    crate::app::commands::Run::CopyHomeConfigPath.run(&mut rig.ws, &mut tx);
+    assert_eq!(
+        texts(&rig.ws),
+        [
+            "Did not reload this computer's Rex config: its server is not connected.",
+            "Not copied: the path of this computer's Rex config is known once its keymap arrives.",
+        ]
+    );
+    assert!(rig.home.try_iter().next().is_none(), "nothing reached it");
+    assert!(reloads(&rig.host).is_empty());
+
+    // Connected with no keymap yet: Reload is offered, Copy waits for the path.
+    rig.ws.hosts[HOME].model.connected = true;
+    rig.ws.hosts[HOME].model.keymap = None;
+    let rows = rig.ws.commands();
+    let row = |id: &str| rows.iter().find(|row| row.id == id).expect(id);
+    assert!(row("app.config_reload_home").entry.enabled);
+    assert_eq!(
+        row("app.config_path_home").entry.detail,
+        "Its keymap has not arrived"
+    );
+}
+
+/// The worker's outcome is taken from its model once and said of that server, even while
+/// another host is on screen.
+#[test]
+fn a_reload_outcome_from_this_computers_worker_is_said_once_with_another_host_on_screen() {
+    let mut rig = rig();
+    rig.ws.hosts[HOME]
+        .connection
+        .model
+        .lock()
+        .unwrap()
+        .config_reload = Some(ConfigReload::Refused("config_error: init.lua:3".into()));
+    rig.ws.sync(HOME, &mut rune::Tx::default());
+    rig.ws.sync(HOME, &mut rune::Tx::default());
+    assert_eq!(
+        texts(&rig.ws),
+        ["Could not reload this computer's Rex config: config_error: init.lua:3"]
+    );
+    assert_eq!(rig.ws.active, HOST);
+    assert!(
+        (rig.ws.hosts[HOME].connection.model.lock().unwrap())
+            .config_reload
+            .is_none()
+    );
+}
+
+/// Settings, Shortcuts, Files: each server's config file under its owner's name.
+#[test]
+fn the_files_section_names_each_servers_config() {
+    let (mut rig, _) = layered();
+    with_paths(&mut rig);
+    rig.ws.perform(Intent::Settings, &mut rune::Tx::default());
+    rig.ws.open_section(SettingsSection::Shortcuts);
+    let mut rt = runtime_at(rig.ws, (1200., 900.));
+    settle(&mut rt);
+    let words: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    for label in ["devbox's Rex config", "This computer's Rex config"] {
+        assert!(words.iter().any(|w| w == label), "{label}: {words:?}");
+    }
+    assert_eq!(
+        element_text(&rt, "server-shortcuts-path").join(""),
+        "/srv/devbox/rex/init.lua"
+    );
+    assert_eq!(
+        element_text(&rt, "home-shortcuts-path").join(""),
+        "/home/me/rex/init.lua"
+    );
+    // Off: the host's file alone.
+    rt.update(|s, _| s.set_local_rex_config(false));
+    settle(&mut rt);
+    assert!(!has(&rt, "home-shortcuts-path"));
+    assert!(has(&rt, "server-shortcuts-path"));
 }

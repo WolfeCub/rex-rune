@@ -149,24 +149,16 @@ button layout, and an earlier test in the set starts the settings portal
 listener, which stores the desktop's own layout. Unsetting the variable is not
 enough, since zbus then finds the bus under `/run/user/<uid>/bus`.
 
-At `8de8c1c3`, 207 selected tests passed on patched Rune on x86_64 Linux with
+At `ac6d2755`, 208 selected tests passed on patched Rune on x86_64 Linux with
 `--profile test-quick`, `RUST_MIN_STACK=16777216` and one test thread. The run includes the
 400-byte `Tx` size guard, the mixed-script baseline test, dead Wayland display
 teardown, headless CPU captures, embedded frames and explicit frame latency.
 To reproduce it, add `mark_display_dead headless_cpu throttle_pacing_tests
 windows_pacing_tests event_loop_tests frame_latency embed_frame` to the filters above.
-Keep the larger stack for
-the headless titlebar tests. Run in Rune's workspace because the standalone
+Five more tests passed with `ime_splice_tests quiet_tick_declines
+desktop_quiet_redraw`. Keep the larger stack for the headless titlebar
+tests. Run in Rune's workspace because the standalone
 manifest has no registry patches for dependencies such as `parley_engine`.
-
-Pristine Rune passed 203 of 204. Only the desktop layout test failed:
-it saw no buttons instead of the expected three. Rex's GSettings guard
-skips the fallback read without a bus. The patched run also includes
-three extra `window::present` tests. With `runtime::input::help::` added,
-pristine passed 254 of 257 and patched passed 258 of 260. The HiDPI
-keycap and scaled tooltip fade assertions failed on both. For `a11y::`
-alone, both had 396 passes, six failures and one ignored test. All
-patched failures reproduced at the same locations on pristine Rune.
 
 Rex's [#271](https://github.com/shuv1337/rex-rune/issues/271) concerns
 rows that scroll into view but remain unreadable through AT-SPI. A viewport

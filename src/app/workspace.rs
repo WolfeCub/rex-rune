@@ -129,8 +129,11 @@ pub struct Workspace {
     /// Keys whose press went to a terminal, with what that press sent.
     pub forwarded: HashMap<super::bindings::Identity, super::input::Forwarded>,
     pub bindings: super::bindings::State,
+    /// The client's own keymap without any server: the fallback while a host has none.
     pub local_keymap: rex_rune::keymap::Resolved,
     pub keymap_generation: u64,
+    /// This computer's Rex config layered over other hosts' sessions; see `home.rs`.
+    pub home: super::home::Home,
     /// Shortcut hints derived from one effective keymap, rebuilt when its identity changes.
     shortcut_cache: std::cell::RefCell<Option<super::keycaps::Cache>>,
     pub navigation: super::navigation::History,
@@ -445,6 +448,7 @@ impl Workspace {
             bindings: Default::default(),
             local_keymap,
             keymap_generation: 0,
+            home: Default::default(),
             shortcut_cache: Default::default(),
             navigation: Default::default(),
             pending_pin: None,
@@ -936,6 +940,18 @@ impl Workspace {
                 &mut std::sync::Arc::make_mut(snapshot).resolved,
             );
         }
+        for merged in model.merged.values_mut() {
+            if merged
+                .resolved
+                .bindings
+                .iter()
+                .any(|row| super::compatibility::unsupported(&row.binding.action).is_some())
+            {
+                super::actions::diagnose_compatibility(
+                    &mut std::sync::Arc::make_mut(merged).resolved,
+                );
+            }
+        }
         if self.settings.terminal.local_echo != rex_rune::settings::terminal::LocalEcho::Off {
             let old = &self.hosts[index].model;
             let boundary = !model.connected
@@ -971,6 +987,9 @@ impl Workspace {
             self.bindings.sequence.clear();
         }
         self.hosts[index].model = model;
+        // Any host's keymap can change the map in effect on screen: this computer's is
+        // layered over the others'.
+        self.sync_merged();
         if let Some(slot) = slot_focus {
             // A server focus result can land in a sibling slot. Preserve the walk
             // that requested it, while clearing ordinary slot-local input state.
@@ -997,6 +1016,12 @@ impl Workspace {
         }
         self.process_prompt_events(index, prompt_events, tx);
         self.announce_keymap_problems(index);
+        if self.home_index() == Some(index) {
+            // A merge that just arrived is another host's keymap, and its problems.
+            for other in (0..self.hosts.len()).filter(|other| *other != index) {
+                self.announce_keymap_problems(other);
+            }
+        }
         let now = std::time::Instant::now();
         self.poll_remote_navigation(now);
         self.poll_remote_mutes(now);
@@ -1294,6 +1319,7 @@ impl Workspace {
             generation: self.keymap_generation,
             server_revision: model.keymap_revision,
             connected: model.connected,
+            layer: self.keymap_for(self.active).layer,
         }
     }
 
@@ -1316,16 +1342,13 @@ impl Workspace {
         self.bindings.adopt_modes(owner);
     }
 
+    /// The keymap in effect for the host on screen, this computer's config layered in
+    /// where it applies; see [`Workspace::keymap_for`].
     pub fn effective_keymap(&self) -> &rex_rune::keymap::Resolved {
-        self.hosts[self.active]
-            .model
-            .keymap
-            .as_ref()
-            .filter(|k| self.model().connected && k.generation == self.keymap_generation)
-            .map(|k| &k.resolved)
-            .unwrap_or(&self.local_keymap)
+        self.keymap_for(self.active).resolved
     }
 
+    /// The host on screen's own keymap reply: its actions and its config file.
     pub fn keymap_snapshot(&self) -> Option<&rex_rune::connection::keymap::Snapshot> {
         self.model()
             .keymap
@@ -1354,12 +1377,14 @@ impl Workspace {
             .keymap
             .clone()
             .filter(|snapshot| model.connected && snapshot.generation == self.keymap_generation);
+        let effective = self.keymap_for(self.active);
         let key = super::keycaps::Key {
             host: self.hosts[self.active].id,
             connected: model.connected,
             generation: self.keymap_generation,
             revision: model.keymap_revision,
-            resolved: self.effective_keymap().id(),
+            resolved: effective.resolved.id(),
+            layer: effective.layer,
             // Holding the snapshot below keeps this pointer unique for as long as the
             // cache lives, so a replaced snapshot can never land on the same address.
             snapshot: snapshot
@@ -1371,10 +1396,8 @@ impl Workspace {
             cached.as_ref().is_some_and(|cache| cache.key() == &key)
         };
         if !current {
-            let server = snapshot
-                .as_ref()
-                .map_or_else(Vec::new, |snapshot| snapshot.reply.actions.clone());
-            let cache = super::keycaps::Cache::new(key, self.effective_keymap(), &server, snapshot);
+            let cache =
+                super::keycaps::Cache::new(key, effective.resolved, effective.scope, snapshot);
             *self.shortcut_cache.borrow_mut() = Some(cache);
         }
         std::cell::Ref::map(self.shortcut_cache.borrow(), |cached| {
@@ -1383,16 +1406,26 @@ impl Workspace {
     }
 
     fn announce_keymap_problems(&mut self, index: usize) {
-        let host = &mut self.hosts[index];
-        let Some(snapshot) = &host.model.keymap else {
-            return;
-        };
-        if !host.model.connected || snapshot.generation != self.keymap_generation {
+        let model = &self.hosts[index].model;
+        if !model.connected
+            || model
+                .keymap
+                .as_ref()
+                .is_none_or(|snapshot| snapshot.generation != self.keymap_generation)
+        {
             return;
         }
+        // The host's own reply is about a keymap that is about to be replaced.
+        if self.merge_pending(index) {
+            return;
+        }
+        // What the server said of the keymap in effect for this host's sessions, which is
+        // this computer's reply while its config is layered in.
+        let Some(reply) = self.keymap_for(index).reply else {
+            return;
+        };
         // Local parse diagnostics already produced one file notice, not one per host.
-        let mut problems: Vec<_> = snapshot
-            .reply
+        let mut problems: Vec<_> = reply
             .diagnostics
             .iter()
             .filter(|d| d.source.as_deref() == Some("settings"))
@@ -1404,7 +1437,7 @@ impl Workspace {
             return;
         }
         let count = problems.len();
-        if host.keymap_notices.insert(problems.join("\n")) {
+        if self.hosts[index].keymap_notices.insert(problems.join("\n")) {
             self.notify(format!(
                 "{count} shortcut problem(s) on {}; see Settings → Shortcuts.",
                 self.settings.hosts[index].label
@@ -1961,6 +1994,7 @@ impl Workspace {
     pub fn update_visibility(&mut self) {
         self.cancel_rearrange();
         self.revalidate_key_modes();
+        self.sync_merged();
         if self.session_inspector_out_of_context() {
             self.cancel_panel_quiet();
         }

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- Shortcuts, unbindings and key modes from this computer's Rex config now apply to sessions on other hosts, as they do in Rex for Mac and Windows. A host's own config still applies to its sessions and adds whatever your config leaves free; when both bind a key, yours wins. This needs a Rex server running on this computer that Rex Rune is already connected to, and Rex Rune never starts one. Custom actions (`rex.action`) and Lua functions from this computer's config do not run for sessions on other hosts yet: their keys are skipped there and Settings → Shortcuts says so. If you run a local server with an `init.lua`, its keys start working in remote sessions after this update; turn that off with **Use this computer's Rex config in every session** in Settings → Shortcuts. Thanks to [@AnirudhKonduru](https://github.com/AnirudhKonduru) for the report ([#379](https://github.com/shuv1337/rex-rune/issues/379)).
+
 ## 0.20.1 - 2026-12-14
 
 Rex Rune now connects to Rex-only SSH gateways and skips Mullvad relays in **Add host**. Context menus close when you switch apps, and the selected tab stays in view as titles change.

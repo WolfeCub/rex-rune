@@ -630,6 +630,15 @@ pub struct HostModel {
     pub keymap: Option<Arc<keymap::Snapshot>>,
     pub keymap_error: Option<String>,
     pub keymap_revision: u64,
+    /// The server said its config changed, or may have, and the new keymap is not in yet.
+    /// `keymap` is still the old one and still runs this host's own keys until then; it
+    /// is only no longer layered with another host's (#379).
+    pub keymap_refreshing: bool,
+    /// On this computer's own server only: its config resolved above another host's, by the
+    /// front end's name for that host. Cleared with the connection; see [`keymap::Merged`].
+    pub merged: HashMap<u64, Arc<keymap::Merged>>,
+    /// Why a host's merge failed on this connection, so that host keeps its own keymap.
+    pub merged_errors: HashMap<u64, (keymap::MergeKey, String)>,
     /// Taken once before cloning the worker model into the UI.
     pub client_actions: Vec<actions::Queued>,
     pub performs: Vec<perform::Pending>,
@@ -1131,6 +1140,14 @@ pub enum HostCommand {
         answer: prompt::PromptAnswer,
     },
     Keymap(Box<keymap::Declaration>),
+    /// Resolve this server's config above another host's keymap, now and again whenever
+    /// this server's config may have changed; see [`keymap::MergeDeclaration`]. One extra
+    /// `client.keymap`, never retried, and a refusal changes nothing else.
+    MergedKeymap(Box<keymap::MergeDeclaration>),
+    /// Forget the merge for one host and its result.
+    DropMergedKeymap {
+        for_host: u64,
+    },
     /// Read the server's version once on each connection from now on, and its status again
     /// when the server says it changed; see [`server_info`]. Read-only, and a refusal is quiet.
     Identify,
@@ -1569,6 +1586,9 @@ impl Shared {
                 m.actions_in_flight = 0;
                 m.keymap = None;
                 m.keymap_revision += 1;
+                m.keymap_refreshing = false;
+                m.merged.clear();
+                m.merged_errors.clear();
                 m.ports.clear();
                 m.ports_reading.clear();
                 m.program_resume.clear();
@@ -2615,7 +2635,7 @@ async fn handle_event(
     workers: &mut HashMap<String, PaneWorker>,
     state: &mut ControlState,
     sweep: &mut status_sweep::Reader,
-    keymap: Option<&keymap::Declaration>,
+    keymap: &keymap::Declared,
     server_reads: &mut server_info::Reader,
     hosts_reads: &mut hosts::Reader,
 ) -> Result<()> {
@@ -2629,12 +2649,9 @@ async fn handle_event(
     }
     // Config-wide and server-wide events have no session sequence. Do not broaden includes().
     if event.name == "keymap_changed" {
-        let refresh = {
-            let m = shared.model.lock().expect("host model");
-            m.connected && keymap::changed(m.keymap.as_deref(), &event.payload)
-        };
-        if refresh && let Some(declaration) = keymap {
-            keymap::refresh(control, shared, declaration).await;
+        if keymap.changed(shared, &event.payload) {
+            keymap.invalidate(shared);
+            keymap.refresh(control, shared).await;
         }
         return Ok(());
     }
@@ -2659,8 +2676,9 @@ async fn handle_event(
         match event.payload["event_type"].as_str() {
             Some("keymap_changed") => {
                 let connected = shared.model.lock().expect("host model").connected;
-                if connected && let Some(declaration) = keymap {
-                    keymap::refresh(control, shared, declaration).await;
+                if connected {
+                    keymap.invalidate(shared);
+                    keymap.refresh(control, shared).await;
                 }
                 return Ok(());
             }
@@ -3041,7 +3059,7 @@ async fn run_host(
     let mut retry = 0;
     let mut deferred_commands = VecDeque::new();
     let mut prefetch = prefetch::Prefetch::default();
-    let mut keymap: Option<Box<keymap::Declaration>> = None;
+    let mut keymap = keymap::Declared::default();
     let mut server_reads = server_info::Reader::default();
     let mut hosts_reads = hosts::Reader::default();
     let mut directory_reads = directory::Reader::default();
@@ -3233,7 +3251,7 @@ async fn run_host(
                     &mut workers,
                     &mut state,
                     &mut sweep,
-                    keymap.as_deref(),
+                    &keymap,
                     &mut server_reads,
                     &mut hosts_reads,
                 )
@@ -3248,7 +3266,7 @@ async fn run_host(
             declare_themes(&mut control, shared, &mut state, &workers, theme.as_ref(), &mut deferred_events).await?;
             query_activity(&mut control, shared, &mut state, &mut deferred_events).await?;
             // Restore terminal sizes and state before a best-effort keymap can wait.
-            if let Some(declaration) = &keymap { keymap::refresh(&mut control, shared, declaration).await; }
+            keymap.refresh(&mut control, shared).await;
             let stale = shared.model.lock().expect("host model").server_info.tailscale_stale;
             server_reads.start(&mut control, stale).await?;
             hosts_reads.start(&mut control).await?;
@@ -3292,7 +3310,7 @@ async fn run_host(
                             &mut workers,
                             &mut state,
                             &mut sweep,
-                            keymap.as_deref(),
+                            &keymap,
                             &mut server_reads,
                             &mut hosts_reads,
                         )
@@ -3549,7 +3567,7 @@ async fn run_host(
                             &mut workers,
                             &mut state,
                             &mut sweep,
-                            keymap.as_deref(),
+                            &keymap,
                             &mut server_reads,
                             &mut hosts_reads,
                         )
@@ -3840,8 +3858,16 @@ async fn run_host(
                             continue;
                         }
                         if let HostCommand::Keymap(new) = command {
-                            keymap::refresh(&mut control, shared, &new).await;
-                            keymap = Some(new);
+                            keymap.declare(shared, new);
+                            keymap.refresh(&mut control, shared).await;
+                            continue;
+                        }
+                        if let HostCommand::MergedKeymap(new) = command {
+                            keymap::refresh_merged(&mut control, shared, keymap.merge(new)).await;
+                            continue;
+                        }
+                        if let HostCommand::DropMergedKeymap { for_host } = command {
+                            keymap.drop_merge(shared, for_host);
                             continue;
                         }
                         if let HostCommand::PrefetchViews(sessions) = command { prefetch.set_eligible(sessions); continue; }
@@ -4116,7 +4142,12 @@ async fn run_host(
                         retry_now = true;
                     }
                 }
-                HostCommand::Keymap(new) => keymap = Some(new),
+                HostCommand::Keymap(new) => keymap.declare(shared, new),
+                // Kept for the next connection, which asks for it after the base keymap.
+                HostCommand::MergedKeymap(new) => {
+                    keymap.merge(new);
+                }
+                HostCommand::DropMergedKeymap { for_host } => keymap.drop_merge(shared, for_host),
                 HostCommand::Prompts(enabled) => prompts_enabled = enabled,
                 HostCommand::Identify => server_reads.want(),
                 HostCommand::WatchSharedHosts => hosts_reads.want(),
@@ -5261,6 +5292,8 @@ async fn handle_command(
         | HostCommand::PrefetchViews(_)
         | HostCommand::FetchView { .. }
         | HostCommand::Keymap(_)
+        | HostCommand::MergedKeymap(_)
+        | HostCommand::DropMergedKeymap { .. }
         | HostCommand::Identify
         | HostCommand::WatchSharedHosts
         | HostCommand::WatchPorts { .. }

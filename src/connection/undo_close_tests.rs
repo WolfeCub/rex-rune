@@ -200,7 +200,7 @@ async fn a_close_held_longer_says_so_only_on_api_33_and_later() {
 
 #[tokio::test]
 async fn undo_close_pane_tab_and_session_restore_focus_metadata_and_data() {
-    for revision in [20, 32, 33, 37] {
+    for revision in [20, 32, 33, 37, transport::API_REVISION] {
         undo_close_round_trip(revision).await;
     }
 }

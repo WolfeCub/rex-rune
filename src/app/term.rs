@@ -199,6 +199,9 @@ pub struct Metrics {
     /// Whether the bold and the italic attributes programs set are drawn (Settings →
     /// Terminal → Advanced font settings → Render bold and italic).
     pub bold: bool,
+    /// The weight bold text is drawn in where it is drawn (Bold weight); ordinary text's
+    /// weight is the style's.
+    pub bold_weight: f32,
     pub italic: bool,
     pub ligatures: bool,
     /// How far right of its cell's edge a glyph starts: half the character spacing, so the
@@ -223,16 +226,24 @@ pub fn metrics(size: f32) -> Metrics {
     )
 }
 
-/// The cell and text style at `size` under `font`. The cell is the primary face's advance
-/// plus the character spacing, by the row height the size gives scaled by the line height
-/// setting; sprites and decorations are drawn from the cell, so they follow both.
+/// [`metrics_in`] for a family whose weights are not known: Automatic bold is the ordinary
+/// weight plus 300.
+#[cfg(test)]
 pub fn metrics_for(size: f32, font: &Typography) -> Metrics {
+    metrics_in(size, font, &[])
+}
+
+/// The cell and text style at `size` under `font`, in a primary family that has the weights
+/// `weights`. The cell is the primary face's advance at the ordinary weight plus the
+/// character spacing, by the row height the size gives scaled by the line height setting;
+/// sprites and decorations are drawn from the cell, so they follow both.
+pub fn metrics_in(size: f32, font: &Typography, weights: &[u16]) -> Metrics {
     let natural = (size * 1.4).ceil();
     let height = (natural * font.line_scale()).ceil().max(1.);
-    let mut base = TextStyle::new(size, if font.style.bold() { 700. } else { 400. })
+    let mut base = TextStyle::new(size, f32::from(font.weight()))
         .lh(height)
         .features(FEATURES);
-    if font.style.italic() {
+    if font.italic() {
         base = base.italic();
     }
     // The mono slot keeps the primary face first and supplies missing glyphs from fallbacks.
@@ -255,6 +266,7 @@ pub fn metrics_for(size: f32, font: &Typography) -> Metrics {
         },
         px: 1.,
         bold: font.bold_italic.bold(),
+        bold_weight: f32::from(font.bold_weight_in(weights)),
         italic: font.bold_italic.italic(),
         ligatures: font.ligatures_effective(),
         inset: spacing / 2.,
@@ -1205,8 +1217,8 @@ fn glyph_run(content: String, style: RunStyle, x: f32, y: f32, wide: bool, m: &M
     e.nowrap().font(font).color(color).absolute(x + m.inset, y)
 }
 
-/// (ASCII character, bold, italic, grid style, cell width, fonts) → advances one cell.
-type FitCache = std::collections::HashMap<(char, bool, bool, u64, u32, u64), bool>;
+/// (ASCII character, the face it is drawn in, cell width, fonts) → advances one cell.
+type FitCache = std::collections::HashMap<(char, u64, u32, u64), bool>;
 
 thread_local! {
     /// Even ASCII needs a width check: the grid can be set in a proportional font.
@@ -1217,7 +1229,7 @@ thread_local! {
 fn face(m: &Metrics, bold: bool, italic: bool) -> TextStyle {
     let mut font = m.style;
     if bold && m.bold {
-        font.weight = 700.;
+        font.weight = m.bold_weight;
     }
     if italic && m.italic {
         font = font.italic();
@@ -1226,10 +1238,12 @@ fn face(m: &Metrics, bold: bool, italic: bool) -> TextStyle {
 }
 
 fn fits_cell(ch: char, bold: bool, italic: bool, m: &Metrics) -> bool {
-    let (bold, italic) = (bold && m.bold, italic && m.italic);
+    // The face itself is the key: a new bold weight is another face to measure, with
+    // the family and the cell as they were.
+    let font = face(m, bold, italic);
     let fits = || {
         let mut utf8 = [0; 4];
-        let advance = rune::text::advance(ch.encode_utf8(&mut utf8), face(m, bold, italic));
+        let advance = rune::text::advance(ch.encode_utf8(&mut utf8), font);
         (advance - m.cell.0).abs() < 0.01
     };
     // Fallback arrival clears Rune's row memos but doesn't advance font_epoch().
@@ -1239,11 +1253,9 @@ fn fits_cell(ch: char, bold: bool, italic: bool, m: &Metrics) -> bool {
         return m.inset == 0. && fits();
     }
     let mut style = DefaultHasher::new();
-    m.style.hash(&mut style);
+    font.hash(&mut style);
     let key = (
         ch,
-        bold,
-        italic,
         style.finish(),
         m.cell.0.to_bits(),
         rune::text::font_epoch(),
@@ -1256,6 +1268,8 @@ fn fits_cell(ch: char, bold: bool, italic: bool, m: &Metrics) -> bool {
 struct Segment {
     col: usize,
     ligate: bool,
+    /// The weight of a bold span (`Metrics::bold_weight`).
+    bold_weight: f32,
     text: String,
     spans: Vec<Span>,
     strikes: Vec<(usize, usize, u32)>,
@@ -1264,10 +1278,11 @@ struct Segment {
 }
 
 impl Segment {
-    fn new(col: usize, ligate: bool) -> Self {
+    fn new(col: usize, ligate: bool, bold_weight: f32) -> Self {
         Self {
             col,
             ligate,
+            bold_weight,
             text: String::new(),
             spans: Vec::new(),
             strikes: Vec::new(),
@@ -1283,7 +1298,7 @@ impl Segment {
                 let mut span = Span::new(self.start, end);
                 span.color = Some(color);
                 if style.bold {
-                    span.weight = Some(700.);
+                    span.weight = Some(self.bold_weight);
                 }
                 span.italic = style.italic;
                 self.spans.push(span);
@@ -1644,7 +1659,7 @@ fn row_pass(
                 continue;
             }
             segment
-                .get_or_insert_with(|| Segment::new(col, ligate))
+                .get_or_insert_with(|| Segment::new(col, ligate, m.bold_weight))
                 .push(text, style);
         } else {
             if let Some(done) = segment.take().and_then(|s| s.finish(m)) {
@@ -2030,6 +2045,7 @@ pub fn grid(key: &str, term: &Term, m: &Metrics, look: GridLook) -> El {
                 m.style,
                 (
                     m.bold,
+                    m.bold_weight.to_bits(),
                     m.italic,
                     m.ligatures,
                     m.inset.to_bits(),

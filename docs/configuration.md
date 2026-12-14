@@ -540,14 +540,21 @@ picker does not load every installed font. The catalog of installed families
 (fontconfig's on Linux, Core Text's on macOS) is read once per launch, on a thread
 of its own; without fontconfig on Linux the bundled families remain available.
 Monospaced excludes proportional and mixed-spacing families; installed dual-width
-CJK families count as fixed-pitch. **Font style** chooses the face of ordinary
-text. **Advanced font settings** has line height (−20% to +100%), character
-spacing (−3 to +12 points, or −30% to +100%), program bold/italic rendering, and an
-ordered fallback list with Add, Move up/down and Remove. Switch between **pt**
+CJK families count as fixed-pitch. **Font weight** lists the weights the family
+terminals are drawn in has (every hundred where the platform does not list
+them). **Advanced font settings** has line height (−20% to +100%), character
+spacing (−3 to +12 points, or −30% to +100%), **Italic** for ordinary text,
+**Bold weight**, program bold/italic rendering, and an ordered fallback list with
+Add, Move up/down and Remove. Bold weight is Automatic or one of the family's
+weights: Automatic draws text a program marks bold 300 heavier than ordinary
+text, at the family's nearest heavier weight (the heavier of two equally near),
+and asks for the 300 more itself where the family has nothing heavier. Fallback
+fonts use the same weights where they have them. Switch between **pt**
 and **%** beside the spacing value. Tab switches between monospaced and all
 families while the picker is open. The subpage participates in Settings search
-and Back/Forward history. Family changes take effect when you reopen the
-client. The server and its sessions keep running.
+and Back/Forward history. A family, fallback, size, weight, line height or
+spacing change is drawn at once in every terminal of the window, without
+reopening the client; another open window keeps its fonts until it is reopened.
 The initial family is `JetBrainsMono Nerd Font`. An unavailable family uses SF
 Mono, else Menlo, on macOS; Cascadia Mono, else Consolas, on Windows; and bundled
 IBM Plex Mono on Linux, keeping the saved choice for when it is installed. Missing glyphs come from the named fallbacks in order,
@@ -562,15 +569,22 @@ copied. Linux discovery of the automatic fallbacks includes fontconfig's fonts,
 including fonts installed through Nix. Fallback faces supply missing glyphs
 without changing the primary font's grid metrics; install a suitable CJK font,
 such as Noto Sans CJK, for Chinese, Japanese and Korean. `--font` and
-`--font-fallback` take precedence over saved family choices without replacing
-them, so remove those flags from launchers when you want Settings to control the
-family. Saved-versus-active help explains pending changes and launch overrides.
-Style and metric preferences apply live to the grid, previews, sprites, cursor,
-selection, find and mouse coordinates; only owned panes send new sizes, with no
-ownership claim or split-layout change. Defaults preserve the existing metrics and
-output. New values live under `terminal.font`; `font_family`, `font_size` and
-`font_fallbacks` stay top-level. See [M2.6 checks and
-limits](parity-2026-11/M2.6.md).
+`--font-fallback` take precedence over saved family choices at launch without
+replacing them, until a family is chosen or the fallback list is changed in
+Settings, which is then what the window draws; remove those flags from launchers
+when you want Settings to control the family from the start. Help under the card
+names a launch override and the stand-in for a family that isn't installed.
+Family, style and metric preferences apply live to the grid, previews, sprites,
+cursor, selection, find and mouse coordinates; only owned panes send new sizes,
+with no ownership claim or split-layout change. Defaults preserve the existing
+metrics and output. New values live under `terminal.font`; `font_family`,
+`font_size` and `font_fallbacks` stay top-level. `terminal.font.style` still holds
+`regular`, `italic`, `bold` or `bold_italic` and means what it did; a weight other
+than Regular (400) or Bold (700) is saved beside it as `terminal.font.weight`, and
+a chosen bold weight as `terminal.font.bold_weight`. Both keys are written only
+when set, and an older client reading the file keeps the style. See [M2.6 checks and
+limits](parity-2026-11/M2.6.md) and [font weights and live font
+changes](parity-2026-11/font-weights.md).
 
 A host's default shell (empty means the server user's login shell) is used for
 every new session, tab and split this client creates on that host. New tabs and

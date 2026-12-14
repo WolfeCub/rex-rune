@@ -522,14 +522,13 @@ pub fn run(
         });
     });
     let terminal = fonts.terminal;
-    let stand_in = fonts.stand_in;
     let restart_request = exit::Target::default();
     let sounds = sounds::Sounds::default();
     exit::arm(sounds.shutdown(), restart_request.clone(), restart);
     let mut app = app
         .init(move || {
             let mut workspace = Workspace::new(options, settings, path, handle, terminal);
-            workspace.stand_in_family = stand_in;
+            workspace.fonts.drawn_in(&fonts);
             workspace.restart = restart_request;
             workspace.sounds = sounds;
             workspace.font_catalog();

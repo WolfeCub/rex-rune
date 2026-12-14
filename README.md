@@ -88,6 +88,12 @@ client, launcher and icons, never the `rex` server.
   separate light and dark choices. Optional terminal themes are declared to the server.
   Installed fonts have a picker and ordered fallbacks, alongside
   bundled IBM Plex Mono and Symbols Nerd Font, font size and live metrics.
+  **Font weight** lists the weights the terminal font has, **Italic** is a
+  switch in Advanced font settings, and **Bold weight** sets how heavy bold
+  text is: Automatic (300
+  heavier than ordinary text, at the nearest heavier weight the font has) or
+  a weight you choose. A font, fallback, weight or size change is drawn at
+  once in every open terminal of the window, with no relaunch.
   Advanced font settings offer opt-in **Ligatures** for compatible terminal
   fonts while Character spacing is zero.
 - **Layout and interface.** Zoom, independent padding, density, pane outline,

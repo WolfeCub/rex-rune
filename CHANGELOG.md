@@ -2,8 +2,13 @@
 
 ## Unreleased
 
+### Added
+
+- Settings → Terminal has **Font weight**, which lists the weights your terminal font comes with. Advanced font settings has an **Italic** switch for ordinary text and **Bold weight** for text a program marks bold: Automatic draws it 300 heavier than ordinary text, at the nearest heavier weight the font has, or you can choose one of the font's weights. Saved Regular, Italic, Bold and Bold Italic styles load as before. Thanks to [@petolofsson](https://github.com/petolofsson) for the idea and the first implementation ([#358](https://github.com/shuv1337/rex-rune/issues/358)).
+
 ### Changed
 
+- A terminal font or fallback font chosen in Settings is drawn at once in every open terminal of the window. You no longer reopen the client to use it. A pane this client sizes is told its new rows and columns, and a pane another client sizes is only redrawn. Choosing a font in Settings also ends a `--font` override for that window, and changing the fallback list ends `--font-fallback` ([#358](https://github.com/shuv1337/rex-rune/issues/358)).
 - Rune advances 89 commits from `1830f3f9` to `8de8c1c3`. While a window is covered, Rune sends routine changes to active screen readers at most once a second without redrawing the window ([#6957](https://github.com/anomalyco/rune/pull/6957)). On X11, new windows request keyboard focus when they appear ([#6970](https://github.com/anomalyco/rune/pull/6970)). On Macs, Rune restores smooth motion when a 120 Hz ProMotion display gets stuck at a lower frame rate ([#6852](https://github.com/anomalyco/rune/pull/6852)).
 - Rune advances 154 commits from `b3adba15` to `1830f3f9`. It handles Wayland display loss during shutdown ([#6726](https://github.com/anomalyco/rune/pull/6726)), reduces accessibility work during motion ([#6704](https://github.com/anomalyco/rune/pull/6704), [#6757](https://github.com/anomalyco/rune/pull/6757), [#6820](https://github.com/anomalyco/rune/pull/6820)) and can render headless captures on the CPU when only software OpenGL is available ([#6810](https://github.com/anomalyco/rune/pull/6810)).
 

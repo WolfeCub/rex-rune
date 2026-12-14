@@ -50,6 +50,7 @@ What is in this folder, one line per document or subfolder.
 
 ## Parity analysis
 
+- [parity-rules.md](parity-rules.md): the ledger behind the parity principle in `PRODUCT.md`: the rules lifted or softened on 2026-12-14, the 13 that stay firm, what official clients ship, what Rex Rune does today, and the four changes that wait for a security review.
 - [parity-2026-11/](parity-2026-11/): the November 2026 comparison of Rex Linux 0.6.0 with Rex Beta 0.1.0 for macOS, starting from its gap report, with the implementation records that followed it.
 
 ## Process

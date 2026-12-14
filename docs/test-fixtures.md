@@ -46,6 +46,17 @@ it starts inherit them, and the app's `~` display keeps its CI meaning (`TMPDIR`
 run directory it exclusively created. Stop and report disk or inode exhaustion instead of
 sweeping shared temporary directories or caches.
 
+## Sockets in private scripts
+
+A Unix socket's path has room for 107 bytes on Linux, which a deeply nested private `HOME` or
+`TMPDIR` can use up. `scripts/private_sockets.py` gives a script the folder for its sockets
+(its runtime directory, its D-Bus bus, its Wayland display and its Rex server's socket): the
+script's own folder when every socket fits there, otherwise a short folder it makes under
+`/tmp` with `tempfile.mkdtemp` and removes when it ends, failed runs included. This is the one
+place a fixture uses `/tmp` instead of the run's `TMPDIR`, and the folder is still its own
+exclusive one. `server-settings-x11.py`, `restart-after-update-wayland-private.py` and
+`window-controls-private.py` use it.
+
 ## What the tests prove
 
 - A folder is under the run's `TMPDIR`, two fixtures get different folders, and dropping one

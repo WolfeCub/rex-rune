@@ -44,6 +44,8 @@ struct Hint {
     spelled: String,
     args: Value,
     alias: bool,
+    /// Whether the key runs this computer's custom action rather than the host's.
+    home: bool,
 }
 
 /// Every effective binding's hints, keyed by the action name they answer to, plus the
@@ -92,11 +94,16 @@ impl Cache {
                     )
                 };
                 let chords: Chords = chords.iter().map(|chord| chord.keycaps()).collect();
+                let home = matches!(
+                    actions::classify_in(&row.binding, scope),
+                    actions::Kind::Home { .. }
+                );
                 by_action.entry(name).or_default().push(Hint {
                     spelled: spell(&chords),
                     chords,
                     args,
                     alias,
+                    home,
                 });
             }
         }
@@ -119,11 +126,14 @@ impl Cache {
         &self.effective
     }
 
-    fn find(&self, action: &str, args: &Value) -> Option<&Hint> {
+    /// `home` picks the keys that run this computer's action (true) or the host's (false)
+    /// when both define `action`; None takes either.
+    fn find(&self, action: &str, args: &Value, home: Option<bool>) -> Option<&Hint> {
         let hints = self.by_action.get(action)?;
         let empty = empty_args(action, args);
         for alias in [false, true] {
-            for hint in hints.iter().filter(|hint| hint.alias == alias) {
+            let wanted = |hint: &&Hint| hint.alias == alias && home.is_none_or(|h| hint.home == h);
+            for hint in hints.iter().filter(wanted) {
                 if &hint.args == args || (empty && empty_args(action, &hint.args)) {
                     return Some(hint);
                 }
@@ -132,14 +142,14 @@ impl Cache {
         None
     }
 
-    fn chords(&self, action: &str, args: &Value) -> Chords {
-        self.find(action, args)
+    fn chords(&self, action: &str, args: &Value, home: Option<bool>) -> Chords {
+        self.find(action, args, home)
             .map(|hint| hint.chords.clone())
             .unwrap_or_default()
     }
 
     fn detail(&self, action: &str, args: &Value) -> String {
-        self.find(action, args)
+        self.find(action, args, None)
             .map(|hint| hint.spelled.clone())
             .unwrap_or_default()
     }
@@ -149,7 +159,14 @@ impl Workspace {
     /// The highest effective binding of `action` with `args`, or nothing when it is unbound
     /// (or bound only to a key this client cannot read).
     pub fn shortcut_chords(&self, action: &str, args: &Value) -> Chords {
-        self.shortcut_hints().chords(action, args)
+        self.shortcut_hints().chords(action, args, None)
+    }
+
+    /// [`Workspace::shortcut_chords`] of a named server action: the keys that run this
+    /// computer's action (`home`) or the host's own, never the other's of the same name.
+    pub fn server_action_chords(&self, action: &str, home: bool) -> Chords {
+        self.shortcut_hints()
+            .chords(action, &Value::Null, Some(home))
     }
 
     /// [`Workspace::shortcut_chords`] spelled for a control: `Ctrl Shift D`.

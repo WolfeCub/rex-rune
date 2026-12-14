@@ -21,6 +21,7 @@ use rex_rune::{
     connection::{
         HostCommand,
         keymap::{MergeDeclaration, MergeKey, Snapshot},
+        relay,
     },
     keymap::{
         Resolved,
@@ -29,6 +30,7 @@ use rex_rune::{
     settings::Settings,
 };
 use rexrs::api::client::{KeymapResponse, Mode};
+use serde_json::Value;
 use std::{collections::HashMap, sync::Arc};
 
 /// The switch's name in Settings, Shortcuts.
@@ -400,6 +402,69 @@ impl Workspace {
         self.keymap_identity_changed();
     }
 
+    /// Run `action` of this computer's config for the session on screen, on another host:
+    /// sent once to that host's worker, which waits behind what was typed there, then runs
+    /// it on this computer's server with that host named as `server` (#379). Only a person's
+    /// key or Commands choice comes here; a host's request never does. The action is never
+    /// retried.
+    pub(super) fn run_home_action(&mut self, action: String, args: Option<Value>, origin: &str) {
+        // A host's remote request may run client actions, never this computer's.
+        if self.remote_dispatch.is_some() {
+            return;
+        }
+        let index = self.active;
+        let effective = self.keymap_for(index);
+        let Some(home) = effective.scope.home else {
+            self.inform(
+                "This computer's Rex config is not applied here now, so its action was not sent.",
+            );
+            return;
+        };
+        if !home
+            .iter()
+            .any(|known| known.name == action && known.kind.as_deref() == Some("lua"))
+        {
+            self.inform("This computer's Rex config no longer defines that action.");
+            return;
+        }
+        let Some(at) = self.home_index() else {
+            return;
+        };
+        if !self.model().connected {
+            self.inform("This computer's action was not sent: the host is not connected.");
+            return;
+        }
+        let Some((session, block)) = self.home_action_target() else {
+            self.inform("This computer's action needs a pane on screen.");
+            return;
+        };
+        let label = self.settings.hosts[index].label.trim();
+        let name = if label.is_empty() { "host" } else { label }.to_owned();
+        let mut request = rexrs::api::client::Action::new(action).origin(origin);
+        request.args = args;
+        request.session_id = Some(session);
+        request.block_id = Some(block);
+        let home = &self.hosts[at];
+        let command = HostCommand::HomeAction(Box::new(relay::HomeAction {
+            generation: self.keymap_generation,
+            epoch: self.hosts[index].model.connection_epoch,
+            request,
+            window: self.focused_action_window(),
+            home: relay::HomeHost {
+                commands: home.connection.commands.clone(),
+                epoch: home.model.connection_epoch,
+                name,
+            },
+        }));
+        self.send(index, command);
+    }
+
+    /// The session and pane on screen a home action would act on. Both are needed: with
+    /// `server` set, Rex does not fill in the focused pane.
+    pub(super) fn home_action_target(&self) -> Option<(String, String)> {
+        Some((self.model().selected.clone()?, self.focused_block()?))
+    }
+
     /// End a pending sequence and key modes where the keymap in effect for the host on
     /// screen becomes another one (this computer's config reloaded, its server went away,
     /// the switch, the host), not at the next key. Nothing typed so far is replayed.
@@ -451,20 +516,17 @@ impl Workspace {
                 line(format!("{label}'s Rex config, {file}: {}", found.message));
             }
         }
-        for kind in [Unreachable::Function, Unreachable::Action]
-            .into_iter()
-            .filter(|_| layered)
-        {
-            let keys: Vec<String> = effective
-                .resolved
-                .bindings
-                .iter()
-                .filter(|row| actions::unreachable(&row.binding, effective.scope) == Some(kind))
-                .map(|row| rex_rune::keymap::display(&row.binding.keys))
-                .collect();
-            if let Some(words) = unreachable_words(kind, &keys) {
-                line(words);
-            }
+        let functions: Vec<String> = effective
+            .resolved
+            .bindings
+            .iter()
+            .filter(|row| {
+                actions::unreachable(&row.binding, effective.scope) == Some(Unreachable::Function)
+            })
+            .map(|row| rex_rune::keymap::display(&row.binding.keys))
+            .collect();
+        if let Some(words) = unreachable_words(&functions) {
+            line(words);
         }
         if let Some(error) = self.merge_error() {
             line(error);
@@ -533,8 +595,9 @@ impl Workspace {
     }
 }
 
-/// One Problems line for every binding of `kind`, naming up to three of their keys.
-fn unreachable_words(kind: Unreachable, keys: &[String]) -> Option<String> {
+/// One Problems line for every Lua function binding of this computer's config that cannot
+/// run here, naming up to three of their keys.
+fn unreachable_words(keys: &[String]) -> Option<String> {
     let named = match keys {
         [] => return None,
         [one] => one.clone(),
@@ -547,12 +610,7 @@ fn unreachable_words(kind: Unreachable, keys: &[String]) -> Option<String> {
     } else {
         ("those keys are", "are")
     };
-    Some(match kind {
-        Unreachable::Function => format!(
-            "{named} {is} bound to a Lua function in this computer's Rex config. A function cannot run for a session on another host, so {key} skipped here."
-        ),
-        Unreachable::Action => format!(
-            "{named} {is} bound to an action of this computer's Rex config. Those actions cannot run for a session on another host yet, so {key} skipped here."
-        ),
-    })
+    Some(format!(
+        "{named} {is} bound to a Lua function in this computer's Rex config. A function cannot run for a session on another host, so {key} skipped here. Define it with rex.action and bind its name to run it here too."
+    ))
 }

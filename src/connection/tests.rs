@@ -37,6 +37,8 @@ mod ports_tests;
 mod program_resume_tests;
 #[path = "prompt_wire_tests.rs"]
 mod prompt_wire_tests;
+#[path = "relay_tests.rs"]
+mod relay_tests;
 #[path = "server_controls_tests.rs"]
 mod server_controls_tests;
 #[path = "server_info_tests.rs"]

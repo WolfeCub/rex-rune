@@ -498,3 +498,267 @@ fn undo_close_is_offered_with_the_limit_off_only_while_rex_may_still_hold_a_clos
         assert!(undo(&ws).enabled && asked(&mut ws, &rx), "{limit:?}");
     }
 }
+
+/// A Rex server on API 37 for a real host worker, which holds every close for Undo close as
+/// Rex does. Session "s" shows the split tab, `block:b` and `block:c`, each a shell at its
+/// prompt, and the view never changes: a held pane stays known, so it can close again.
+struct HoldingRex {
+    endpoint: String,
+    /// What it answered, in order: each close with the seconds it was held for, each undo as
+    /// `restored` or `nothing`, and `sentinel`.
+    log: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl HoldingRex {
+    #[allow(clippy::result_large_err)] // tungstenite's callback fixes the error type.
+    fn serve() -> Self {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::{Message, handshake::server::Response};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let rex = Self {
+            endpoint: format!("http://{}", listener.local_addr().unwrap()),
+            log: Default::default(),
+        };
+        let log = rex.log.clone();
+        let terminal = rex_rune::connection::activity::TERMINAL;
+        let view = json!({"session_id": "s", "revision": 1, "active_window_id": "split",
+            "windows": [{"window_id": "split", "label": "dev", "focused_block_id": "block:b",
+                "layers": [{"kind": "tiled", "layout": {"split": {"direction": "horizontal",
+                    "ratio": 0.5, "before": {"block_id": "block:b"},
+                    "after": {"block_id": "block:c"}}},
+                "blocks": [{"block_id": "block:b", "creator_name": terminal},
+                    {"block_id": "block:c", "creator_name": terminal}]}]}]});
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async move {
+                let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+                let Ok((tcp, _)) = listener.accept().await else {
+                    return;
+                };
+                let mut ws =
+                    tokio_tungstenite::accept_hdr_async(tcp, |_: &_, mut response: Response| {
+                        let name = "rex.control.v1".parse().unwrap();
+                        response
+                            .headers_mut()
+                            .insert("Sec-WebSocket-Protocol", name);
+                        Ok(response)
+                    })
+                    .await
+                    .unwrap();
+                let text = |value: Value| Message::Text(value.to_string().into());
+                let _hello = ws.next().await;
+                let welcome = json!({"type": "welcome", "protocol": "rex.control.v1",
+                    "api_revision": 37, "limits": {"max_message_bytes": 65536},
+                    "client": {"id": "client:test", "reconnect_token": "test-token"}});
+                ws.send(text(welcome)).await.unwrap();
+                let mut held = 0;
+                while let Some(Ok(frame)) = ws.next().await {
+                    let Message::Text(frame) = frame else {
+                        if frame.is_close() {
+                            return;
+                        }
+                        continue;
+                    };
+                    let request: Value = serde_json::from_str(&frame).unwrap();
+                    let method = request["method"].as_str().unwrap_or_default();
+                    let mut said = None;
+                    let answer = match method {
+                        "session.bootstrap" => {
+                            let mut boot = json!(rexrs::api::session::BootstrapResponse {
+                                client_id: "client:test".into(),
+                                ..Default::default()
+                            });
+                            boot["attach_all"] =
+                                json!({"sessions": [{"session_id": "s", "label": "s"}]});
+                            boot["selected_session"] = json!({
+                                "session": {"session_id": "s", "label": "s"},
+                                "view": view.clone()});
+                            Ok(boot)
+                        }
+                        "session.attach" => Ok(json!({"client_id": "client:test", "view": view})),
+                        "session.view" => Ok(view.clone()),
+                        "session.attach_all" => {
+                            Ok(json!({"sessions": [{"session_id": "s", "label": "s"}]}))
+                        }
+                        "block.close" | "session.close_window" | "session.destroy" => {
+                            held += 1;
+                            let secs = &request["payload"]["undoable_for_secs"];
+                            said = Some(format!("{method} {secs}"));
+                            Ok(json!({}))
+                        }
+                        "client.undo_close" if held > 0 => {
+                            held -= 1;
+                            said = Some("client.undo_close restored".into());
+                            Ok(json!({"session_id": "s", "window_id": "split",
+                                "block_id": "block:b"}))
+                        }
+                        "client.undo_close" => {
+                            said = Some("client.undo_close nothing".into());
+                            Err(json!({"code": "not_found", "message": "Nothing to reopen",
+                                "status": 404}))
+                        }
+                        "test.sentinel" => {
+                            said = Some("sentinel".into());
+                            Ok(json!({}))
+                        }
+                        m if m == format!("{terminal}.program_status") => {
+                            Ok(json!({"records": []}))
+                        }
+                        m if m == format!("{terminal}.title") => Ok(json!({"title": "~"})),
+                        m if m == format!("{terminal}.process") => {
+                            Ok(json!({"foreground": {"name": "zsh", "pid": 10}}))
+                        }
+                        _ => Ok(json!({})),
+                    };
+                    let reply = match answer {
+                        Ok(payload) => json!({"type": "response", "id": request["id"],
+                            "seq": 10, "payload": payload}),
+                        Err(error) => json!({"type": "response", "id": request["id"],
+                            "error": error}),
+                    };
+                    // Logged only once answered, so a test waiting for an entry knows the
+                    // worker has the reply.
+                    let sent = ws.send(text(reply)).await;
+                    log.lock()
+                        .unwrap()
+                        .push(said.unwrap_or_else(|| method.to_owned()));
+                    if sent.is_err() {
+                        return;
+                    }
+                }
+            });
+        });
+        rex
+    }
+
+    /// The closes, undos and sentinels it answered, in order.
+    fn answered(&self) -> Vec<String> {
+        let log = self.log.lock().unwrap();
+        let kept = ["block.close", "client.undo_close", "sentinel"];
+        log.iter()
+            .filter(|entry| kept.iter().any(|k| entry.starts_with(k)))
+            .cloned()
+            .collect()
+    }
+
+    /// Wait until the host worker has had every reply to what was sent before: it sends the
+    /// sentinel only once it has finished the commands ahead of it.
+    fn settled(&self, ws: &mut Workspace) {
+        let before = self.answered().len();
+        ws.send(
+            0,
+            HostCommand::Request {
+                method: "test.sentinel".into(),
+                payload: json!({}),
+            },
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(12);
+        while self.answered().len() <= before
+            || self.answered().last().map(String::as_str) != Some("sentinel")
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for the worker: {:?}",
+                self.log.lock().unwrap()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+}
+
+/// Issue #389: the round 2 sequence of #388 through the production host worker and the
+/// replies of a Rex server, not an injected notice. With the Undo Close time limit Off, a
+/// silent close is undone twice (Rex restores it, then has nothing to reopen) and a second
+/// silent close follows, all before the UI syncs. Rex still holds that newer close, so Undo
+/// close must stay offered until its time is up, whatever the earlier answers were (#388
+/// invariant I1: never blocked while a hold this client created is inside its time).
+#[test]
+fn undo_close_stays_offered_for_a_newer_held_close_whatever_rex_answered_before_the_sync() {
+    use crate::app::{actions, commands::UNDO_CLOSE_OFF};
+    use rex_rune::connection::quiet_close::{Closing, quiet};
+    let undo = |ws: &Workspace| {
+        ws.commands()
+            .into_iter()
+            .find(|row| row.id == actions::UNDO_CLOSE)
+            .unwrap()
+            .entry
+    };
+    let rex = HoldingRex::serve();
+    let mut ws = workspace();
+    ws.settings.interface.close_confirm = CloseConfirm::IfProgram;
+    ws.settings.interface.undo_close = UndoClose::Off;
+    ws.hosts[0].connection =
+        HostConnection::spawn(rex.endpoint.clone(), None, None, None, false, None);
+    let closing = ["block:b".to_owned()];
+    let closing = Closing::Panes {
+        session: "s",
+        blocks: &closing,
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(12);
+    while !quiet(&ws.hosts[0].connection.model.lock().unwrap(), closing) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for a shell at its prompt in block:b: {}, {:?}",
+            ws.hosts[0].connection.model.lock().unwrap().status,
+            rex.log.lock().unwrap()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    ws.sync(0, &mut rune::Tx::default());
+    let epoch = ws.hosts[0].model.connection_epoch;
+    assert!(!undo(&ws).enabled, "Off, and nothing is held yet");
+
+    // Round 2's sequence, with no sync from here until every reply is in: a silent close,
+    // two undos (Rex restores it, then has nothing to reopen), then a newer silent close.
+    close(&mut ws, Way::Pane);
+    assert!(ws.panel.is_none(), "an idle shell closes without asking");
+    assert!(undo(&ws).enabled);
+    ws.undo_close();
+    ws.undo_close();
+    let newer = std::time::Instant::now();
+    close(&mut ws, Way::Pane);
+    assert!(ws.panel.is_none());
+    rex.settled(&mut ws);
+    assert_eq!(
+        rex.answered(),
+        [
+            "block.close 600",
+            "client.undo_close restored",
+            "client.undo_close nothing",
+            "block.close 600",
+            "sentinel",
+        ]
+    );
+    ws.sync(0, &mut rune::Tx::default());
+    assert_eq!(ws.hosts[0].model.connection_epoch, epoch, "no reconnect");
+
+    // Rex holds the newer close for ten minutes, so the command is still offered and its
+    // time is that close's own.
+    assert!(undo(&ws).enabled, "{}", undo(&ws).detail);
+    let id = ws.hosts[0].id;
+    let held = std::time::Duration::from_secs(MAX_UNDO_CLOSE_SECS.into());
+    assert!(ws.undo_until[&id] >= newer + held);
+    // And pressing it brings back the pane Rex still held.
+    ws.undo_close();
+    rex.settled(&mut ws);
+    assert_eq!(
+        rex.answered()[5..],
+        ["client.undo_close restored", "sentinel"]
+    );
+    ws.sync(0, &mut rune::Tx::default());
+    assert!(undo(&ws).enabled, "offered until the time passes");
+
+    // Ten minutes on, the newer close's hold is over: the command is blocked with the
+    // reason, and nothing reaches Rex.
+    *ws.undo_until.get_mut(&id).unwrap() -= held;
+    assert!(!undo(&ws).enabled);
+    assert_eq!(undo(&ws).detail, UNDO_CLOSE_OFF);
+    ws.undo_close();
+    assert_eq!(ws.notices.last().unwrap().text, UNDO_CLOSE_OFF);
+    rex.settled(&mut ws);
+    assert_eq!(rex.answered()[7..], ["sentinel"]);
+}

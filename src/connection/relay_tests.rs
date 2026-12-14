@@ -780,6 +780,257 @@ async fn stale_epochs_send_nothing_and_a_stray_call_is_refused_at_once() {
     );
 }
 
+/// A session host that can stop reading its socket. Until told to stall it answers like
+/// [`Fake`], handing `manual` methods to the test; told to stall, it keeps that connection
+/// open and never reads it again, then serves the client's next connection as usual. Its
+/// sockets take a small receive buffer and its welcome allows messages far larger than the
+/// buffers on both ends, so one big request cannot finish writing while it is stalled.
+struct Stalling {
+    requests: tokio::sync::mpsc::UnboundedReceiver<Value>,
+    stall: tokio::sync::mpsc::UnboundedSender<tokio::sync::oneshot::Sender<()>>,
+    log: Arc<Mutex<Vec<String>>>,
+    endpoint: String,
+}
+
+impl Stalling {
+    const MAX_MESSAGE_BYTES: usize = 32 << 20;
+
+    async fn start(manual: &'static [&'static str]) -> Self {
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        // Accepted sockets take this before the handshake, so the window stays small.
+        socket.set_recv_buffer_size(4096).unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let listener = socket.listen(4).unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let (to_test, requests) = tokio::sync::mpsc::unbounded_channel();
+        let (stall, mut stalls) =
+            tokio::sync::mpsc::unbounded_channel::<tokio::sync::oneshot::Sender<()>>();
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let seen = log.clone();
+        tokio::spawn(async move {
+            // Stalled connections stay open, unread, until the test ends.
+            let mut stalled = Vec::new();
+            loop {
+                let mut ws = accept(&listener, "rex.control.v1").await;
+                recv(&mut ws).await;
+                send(
+                    &mut ws,
+                    json!({"type":"welcome", "protocol":"rex.control.v1",
+                    "api_revision":21, "limits":{"max_message_bytes":Self::MAX_MESSAGE_BYTES},
+                    "client":{"id":"client:test", "reconnect_token":"test-token"}}),
+                )
+                .await;
+                loop {
+                    tokio::select! {
+                        frame = ws.next() => {
+                            let Some(Ok(Message::Text(text))) = frame else { break };
+                            let request: Value = serde_json::from_str(&text).unwrap();
+                            let method = request["method"].as_str().unwrap_or_default().to_owned();
+                            seen.lock().unwrap().push(method.clone());
+                            let payload = match method.as_str() {
+                                "session.bootstrap" => json!(boot()),
+                                "session.view" => json!({"session_id": SESSION,
+                                    "label": "snapshot", "revision": 1}),
+                                method if manual.contains(&method) => {
+                                    let _ = to_test.send(request);
+                                    continue;
+                                }
+                                _ => json!({}),
+                            };
+                            let _ = ws.send(Message::Text(json!({"type":"response",
+                                "id":request["id"],"seq":10,"payload":payload}).to_string().into())).await;
+                        }
+                        stall = stalls.recv() => {
+                            let Some(stalled_now) = stall else { return };
+                            stalled.push(ws);
+                            let _ = stalled_now.send(());
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+        Self {
+            requests,
+            stall,
+            log,
+            endpoint,
+        }
+    }
+
+    /// Stop reading the current connection; returns once nothing more is read from it.
+    async fn stall(&self) {
+        let (stalled, confirmed) = tokio::sync::oneshot::channel();
+        self.stall.send(stalled).unwrap();
+        confirmed.await.unwrap();
+    }
+
+    /// Wait until the client has sent nothing for `quiet`, so a stall cuts off no request
+    /// of its own connection work.
+    async fn settle(&self, quiet: Duration) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let mut seen = self.log.lock().unwrap().len();
+            loop {
+                tokio::time::sleep(quiet).await;
+                let now = self.log.lock().unwrap().len();
+                if now == seen {
+                    return;
+                }
+                seen = now;
+            }
+        })
+        .await
+        .expect("the host's connection work settles");
+    }
+
+    /// No `manual` request arrives for a while.
+    async fn quiet_for(&mut self, wait: Duration) {
+        if let Ok(Some(request)) = tokio::time::timeout(wait, self.requests.recv()).await {
+            panic!(
+                "the call was made again: {} {}",
+                request["method"], request["id"]
+            );
+        }
+    }
+
+    fn methods(&self) -> Vec<String> {
+        self.log.lock().unwrap().clone()
+    }
+}
+
+/// #394: a relayed call whose write cannot finish (the host stopped reading and the request
+/// is larger than both ends' socket buffers) ends the host's connection at the call's
+/// deadline, this computer's server gets its answer by then, and the call is never written
+/// again once the host is back.
+#[tokio::test]
+async fn a_relayed_write_the_host_never_reads_ends_its_connection_at_the_deadline_and_is_not_replayed()
+ {
+    const METHOD: &str = "com.superlogical.terminal.write";
+    // Far more than the kernel buffers on both ends of a loopback connection (the host's
+    // receive buffer is clamped), and under the home client's 16 MiB frame limit.
+    const DATA_BYTES: usize = 8 << 20;
+    let mut home = Fake::start(&["client.action", "client.reply"]).await;
+    let mut host = Stalling::start(&[METHOD]).await;
+    let home_worker = HostConnection::spawn(home.endpoint.clone(), None, None, None, false, None);
+    let host_worker = HostConnection::spawn(host.endpoint.clone(), None, None, None, false, None);
+    connected(&home_worker).await;
+    connected(&host_worker).await;
+    host.settle(Duration::from_millis(300)).await;
+
+    let mut request = rexrs::api::client::Action::new("paste").origin("key");
+    request.session_id = Some(SESSION.into());
+    request.block_id = Some(BLOCK.into());
+    host_worker
+        .commands
+        .send(HostCommand::HomeAction(Box::new(relay::HomeAction {
+            generation: 1,
+            epoch: epoch(&host_worker),
+            request,
+            window: ActionWindow::Session,
+            home: relay::HomeHost {
+                commands: home_worker.commands.clone(),
+                epoch: epoch(&home_worker),
+                name: "devbox".into(),
+            },
+        })))
+        .unwrap();
+    let action = home.next("client.action").await;
+    let token = action["payload"]["servers"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let before = epoch(&host_worker);
+    host.stall().await;
+
+    let args = json!({"session_id": SESSION, "block_id": BLOCK, "data": "x".repeat(DATA_BYTES)});
+    let asked = std::time::Instant::now();
+    home.call(&token, "1", METHOD, Some(args));
+
+    // The write is still blocked just before the deadline, so the host is still connected;
+    // a write that finished early would leave it connected past the deadline instead.
+    tokio::time::sleep(relay::CALL_TIMEOUT - Duration::from_millis(500)).await;
+    assert!(
+        host_worker.model.lock().unwrap().connected,
+        "the host was disconnected before the call's deadline"
+    );
+    let margin = Duration::from_secs(2);
+    let left = (relay::CALL_TIMEOUT + margin).saturating_sub(asked.elapsed());
+    tokio::time::timeout(left, async {
+        while host_worker.model.lock().unwrap().connected {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the host is disconnected once the call's deadline passes");
+    let dropped = asked.elapsed();
+    assert!(
+        dropped >= relay::CALL_TIMEOUT - Duration::from_millis(200),
+        "{dropped:?}"
+    );
+    let status = host_worker.model.lock().unwrap().status.clone();
+    assert!(
+        status.contains("relayed call write timed out; it was not retried"),
+        "{status}"
+    );
+
+    // This computer's server has its answer by the deadline. The host's end and this
+    // computer's timer share that deadline, so the answer is the timeout or the connection
+    // ending, whichever this computer's worker sees first; both say the call may have run.
+    let reply = reply_to(&mut home, "1").await;
+    let answered = asked.elapsed();
+    assert!(
+        answered >= relay::CALL_TIMEOUT - Duration::from_millis(200)
+            && answered < relay::CALL_TIMEOUT + margin,
+        "{answered:?}"
+    );
+    let code = reply["error"]["code"].as_str().unwrap();
+    assert!(["timeout", "unavailable"].contains(&code), "{reply}");
+    assert!(
+        reply["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("may have run"),
+        "{reply}"
+    );
+    assert!(reply.get("result").is_none(), "{reply}");
+
+    // The host comes back; the call is not written on the new connection, and the action
+    // can make no more calls there.
+    until(&host_worker, "the host's reconnect", |m| {
+        m.connected && m.connection_epoch > before
+    })
+    .await;
+    host.settle(Duration::from_millis(300)).await;
+    home.call(
+        &token,
+        "2",
+        METHOD,
+        Some(json!({"session_id": SESSION, "block_id": BLOCK})),
+    );
+    let reply = reply_to(&mut home, "2").await;
+    assert_eq!(reply["error"]["code"], "refused", "{reply}");
+    home.answer(&action, json!({"client_actions": []}));
+    host.quiet_for(Duration::from_millis(500)).await;
+    assert!(
+        !host.methods().iter().any(|m| m == METHOD),
+        "the call reached the host: {:?}",
+        host.methods()
+    );
+    home.quiet(
+        "this computer's server got a second answer",
+        Duration::from_millis(300),
+    )
+    .await;
+    assert_eq!(
+        home.methods()
+            .iter()
+            .filter(|m| *m == "client.action")
+            .count(),
+        1,
+        "the action was not sent again"
+    );
+}
+
 #[tokio::test]
 async fn a_same_host_action_still_sends_neither_servers_nor_server() {
     let mut host = Fake::start(&["client.action"]).await;

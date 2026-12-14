@@ -19,6 +19,8 @@ cargo test --manifest-path vendor/rexrs/Cargo.toml --all-features
 cargo test --locked --manifest-path vendor/rune-accesskit-atspi-common/Cargo.toml
 ```
 
+CI pins Rust 1.99.1 through `mise.toml` (there is no `rust-toolchain.toml`, so a source build uses whatever Rust 1.99 or newer it finds), and the Clippy command above is also kept clean on the current stable Rust.
+
 Requirements are listed in the README (Rust 1.99+, Zig 0.17.x for `ghostty-vt`, Linux graphics and input libraries, macOS with the Xcode command-line tools, or Windows MSVC with Visual Studio C++ Build Tools). `Cargo.lock` is committed; keep `--locked` working. `.github/workflows/ci.yml` runs the Linux checks above, the `x86_64-linux` and `aarch64-linux` Nix flake checks (pushes to `master` also push the final `./result` outputs to the `rex-rune` Cachix cache, and `release.yml` pins `v*` releases there from an isolated `cachix` environment; the manual `cachix-pin.yml` backfills or recovers a published release's push and pin), a macOS build with tests, and Windows MSVC builds with the full unit and headless UI suite, no-UI VT/keymap integration tests, Clippy, `--version` and `--help` on every pull request. Native Windows UI and real server attachment have not been tested.
 
 Run `REX_TEST_SNAP_DIR` captures individually into a fresh directory. A single-colour

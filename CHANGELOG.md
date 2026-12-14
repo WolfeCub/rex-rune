@@ -14,6 +14,7 @@
 
 ### Changed
 
+- Rune advances 99 commits from `8de8c1c3` to `ac6d2755`. On Linux, Rune can now try OpenGL if Vulkan fails while setting up the window ([#6996](https://github.com/anomalyco/rune/pull/6996)). On X11 and Windows, GPU windows can draw their first frame as soon as they open ([#7073](https://github.com/anomalyco/rune/pull/7073)). On Macs, Rune avoids skipping frames when a ProMotion display changes refresh rate ([#6973](https://github.com/anomalyco/rune/pull/6973)).
 - Rex Rune negotiates [Rex Server API revisions 0 through 41](docs/server-api41.md). Program resume now explains when Rex could not find the program or found only a different file in its working directory.
 - A terminal font or fallback font chosen in Settings is drawn at once in every open terminal of the window. You no longer reopen the client to use it. A pane this client sizes is told its new rows and columns, and a pane another client sizes is only redrawn. Choosing a font in Settings also ends a `--font` override for that window, and changing the fallback list ends `--font-fallback` ([#358](https://github.com/shuv1337/rex-rune/issues/358)).
 - If your saved font style is Bold or Bold Italic, text a program marks bold is now drawn heavier than your ordinary text: Automatic asks for up to 900 where the font has it, where it used to draw 700 for both. Set **Bold weight** to Bold in Advanced font settings to keep the old look ([#358](https://github.com/shuv1337/rex-rune/issues/358)).

@@ -406,13 +406,14 @@ Five dependencies are vendored with small, documented patches and wired in
 through `[patch]` in [`Cargo.toml`](../Cargo.toml):
 
 - [`vendor/rune/`](../vendor/rune/README.md): just the `rune` crate from
-  `anomalyco/rune` at `8de8c1c31b394a2c3b8b6ffd0a31381d52175556` (MIT).
+  `anomalyco/rune` at `ac6d27555f25efcffcc41497b37015dd3c9a1e0d` (MIT).
   Upstream prefers Mailbox for frame-callback-paced Wayland surfaces at the
   default latency and FIFO when frame latency is explicitly 1. Rex keeps
   its top-level presentation override, `Tx::system_dark`, GSettings bus handling,
   3 pt native titlebar drag threshold and a read-only `Runtime::ime_purpose` for
-  its tests. The other Rune crates and four of the five upstream registry
-  patches use the same revision. `sctk-adwaita` is left out because Rex keeps
+  its tests. Four of the five upstream registry patches and all other Rune
+  crates use that revision except for [the macOS AccessKit adapter](../vendor/rune/README.md#macos-accesskit-adapter),
+  pinned to `867d9934` for Rune #7138. `sctk-adwaita` is left out because Rex keeps
   Rune's `wayland-csd-frame` feature off. Rex uses an external player for
   activity sounds, so Rune's media features are off and `rune-media` is not
   linked.

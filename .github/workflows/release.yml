@@ -17,9 +17,9 @@ jobs:
     runs-on: ${{ (contains(fromJSON('["push","merge_group","schedule","workflow_dispatch","repository_dispatch","release"]'), github.event_name) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id && contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.pull_request.author_association))) && 'jog-4vcpu' || 'ubuntu-24.04' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Install minisign
-        run: sudo apt-get update && sudo apt-get install -y minisign
-      - name: Manifest and throwaway-key signing tests
+      - name: Install release test tools
+        run: sudo apt-get update && sudo apt-get install -y minisign dpkg
+      - name: Manifest, package payload and throwaway-key signing tests
         run: python3 scripts/test-release.py
 
   install-script:
@@ -190,7 +190,7 @@ jobs:
   rpm-tests:
     name: rpm-tests (${{ matrix.distro }})
     needs: build
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (contains(fromJSON('["push","merge_group","schedule","workflow_dispatch","repository_dispatch","release"]'), github.event_name) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id && contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.pull_request.author_association))) && 'jog-4vcpu' || 'ubuntu-24.04' }}
     strategy:
       fail-fast: false
       matrix:
@@ -425,6 +425,7 @@ jobs:
           **Downloads:** `x86_64` / `amd64` for Intel/AMD; `aarch64` / `arm64` for ARM64.
           - **Debian/Ubuntu:** `sudo apt install ./rex-rune_*.deb` (choose your architecture).
           - **Fedora:** `sudo dnf install ./rex-rune-*.rpm` (choose your architecture and verify the signed checksums first).
+          - **openSUSE:** `sudo zypper install --allow-unsigned-rpm ./rex-rune-*.rpm` (choose your architecture and verify the signed checksums first).
           - **User install/upgrade:** `curl --proto '=https' --tlsv1.2 -fsSL https://github.com/shuv1337/rex-rune/releases/latest/download/install.sh | sh`. Verifies the release before installing; needs `desktop-file-utils` and minisign or OpenSSL 3+.
           - **Manual tarball:** extract the matching `rex-rune-*.tar.gz` and run `bash install.sh` inside it. No root needed; requires `desktop-file-utils`.
           - **`rex-linux-*.tar.gz` is not for installing by hand.** Rex Rune was Rex Linux through 0.7.x; these two archives are this release in the layout the updater inside those clients expects, so **Update now** in 0.7.x still works.

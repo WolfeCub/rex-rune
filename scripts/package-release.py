@@ -116,17 +116,22 @@ def package_rpm(tree, dist, version, arch, epoch):
     for path in sorted((tree / "usr").rglob("*")):
         dest = "/" + path.relative_to(tree).as_posix()
         if path.is_symlink():
-            contents.append({"src": os.readlink(path), "dst": dest, "type": "symlink"})
+            contents.append({
+                "src": os.readlink(path), "dst": dest, "type": "symlink",
+                "file_info": {"mode": 0o777},
+            })
         elif path.is_dir():
             if dest.startswith(("/usr/share/doc/rex-rune", "/usr/share/rex-rune")):
                 contents.append({"dst": dest, "type": "dir"})
         else:
             mode = 0o755 if dest == "/usr/bin/rex-rune" else 0o644
             entry = {"src": str(path), "dst": dest, "file_info": {"mode": mode}}
-            if dest.startswith("/usr/share/doc/rex-rune/"):
+            if dest == "/usr/share/doc/rex-rune/LICENSE" or dest.startswith("/usr/share/doc/rex-rune/licenses/"):
+                entry["type"] = "license"
+            elif dest.startswith("/usr/share/doc/rex-rune/"):
                 entry["type"] = "doc"
             contents.append(entry)
-    config = tree / "nfpm.json"
+    config = tree.parent / "nfpm.json"
     config.write_text(json.dumps({
         "name": "rex-rune",
         "version": version,

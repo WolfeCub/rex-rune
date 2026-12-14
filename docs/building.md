@@ -436,7 +436,7 @@ rules for keeping them minimal and documented.
 
 ## Release and verification references
 
-- [Publishing a binary release](releases.md) covers the release workflow, eight
+- [Publishing a binary release](releases.md) covers the release workflow, ten
   packages, attestations, signing and recovery.
 - [Self-updates](self-updates.md) covers the in-app updater and pacman helper.
 - [The docs index](README.md#verification-records) lists platform and milestone

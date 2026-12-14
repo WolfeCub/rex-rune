@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Local release tests. Requires minisign; creates/deletes throwaway keys only.
+"""Local release tests. Requires minisign and dpkg-deb.
 
 Run: python3 scripts/test-release.py
-No GitHub access, real signing keys, packages, or servers are used.
+No GitHub access, production signing keys, or servers are used.
 """
 
 import hashlib
@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 
 SCRIPTS = Path(__file__).resolve().parent
@@ -132,6 +133,55 @@ class InstallerKeyTests(unittest.TestCase):
         for constant, name in (("CI_KEY", "release.pub"), ("BACKUP_KEY", "release-backup.pub")):
             key = (SCRIPTS.parent / "packaging/keys" / name).read_text().splitlines()[1]
             self.assertEqual(script.count(f"{constant}=\'{key}\'"), 1)
+
+
+class PackagingTests(unittest.TestCase):
+    def test_building_both_formats_keeps_rpm_files_out_of_the_deb(self):
+        previous_umask = os.umask(0o022)
+        self.addCleanup(os.umask, previous_umask)
+        spec = importlib.util.spec_from_file_location("package_release", SCRIPTS / "package-release.py")
+        packager = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(packager)
+        run_tool = packager.run
+        with tempfile.TemporaryDirectory(prefix="rex-package-test-") as temp:
+            root = Path(temp)
+            for name in ("resources", "packaging", "scripts", "vendor", "LICENSE", "README.md", "CHANGELOG.md"):
+                (root / name).symlink_to(SCRIPTS.parent / name)
+            (root / "Cargo.toml").write_text(f'[package]\nversion = "{VERSION}"\n')
+            binary = root / "target/release/rex-rune"
+            binary.parent.mkdir(parents=True)
+            binary.write_text(f'#!/bin/sh\nprintf "%s {VERSION}\\n" "${{0##*/}}"\n')
+            binary.chmod(0o755)
+            tool_output = {
+                "git": "1",
+                "cargo": '{"packages":[]}',
+                "rustc": "rustc fixture",
+                "zig": "fixture",
+                "readelf": "(NEEDED) Shared library: [libc.so.6]",
+                "dpkg-shlibdeps": "shlibs:Depends=libc6",
+            }
+
+            def run_fixture_tool(*args, **kwargs):
+                if args[0] == "nfpm":
+                    config = Path(args[args.index("--config") + 1])
+                    self.assertEqual(json.loads(config.read_text())["name"], "rex-rune")
+                    Path(args[-1]).write_text("fixture rpm\n")
+                    return ""
+                if args[0] in tool_output:
+                    return tool_output[args[0]]
+                return run_tool(*args, **kwargs)
+
+            with mock.patch.object(packager, "__file__", root / "fixture-scripts/package-release.py"), \
+                    mock.patch.object(packager, "run", side_effect=run_fixture_tool), \
+                    mock.patch.object(sys, "argv", ["package-release.py", "--deb", "--rpm"]):
+                packager.main()
+
+            self.assertEqual(len(list((root / "dist").glob("*.rpm"))), 1)
+            [deb] = (root / "dist").glob("*.deb")
+            extracted = root / "deb"
+            run_tool("dpkg-deb", "--extract", str(deb), str(extracted))
+            self.assertEqual(sorted(path.name for path in extracted.iterdir()), ["usr"])
+            self.assertTrue((extracted / "usr/bin/rex-rune").is_file())
 
 
 class ManifestTests(unittest.TestCase):

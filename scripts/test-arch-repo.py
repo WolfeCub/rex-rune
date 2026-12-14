@@ -119,10 +119,11 @@ def release(tag, immutable=True, complete=True, prerelease=False, pacman=True, b
 class SelectionTests(unittest.TestCase):
     def test_rpm_generation_requires_both_assets_without_downloading_them(self):
         before = release('v0.20.1')
-        after = release('v0.21.0')
+        after = release('v0.20.2')
         selected = site_builder.select([before, after], set())
-        self.assertEqual([tag for _, tag, _ in selected], ['v0.21.0', 'v0.20.1'])
-        self.assertEqual(len(site_builder.release_packages('0.21.0', 'rex-rune-bin')), 10)
+        self.assertEqual([tag for _, tag, _ in selected], ['v0.20.2', 'v0.20.1'])
+        self.assertEqual(len(site_builder.release_packages('0.20.1', 'rex-rune-bin')), 8)
+        self.assertEqual(len(site_builder.release_packages('0.20.2', 'rex-rune-bin')), 10)
         self.assertFalse(any(name.endswith('.rpm') for name in selected[0][2]))
         after['assets'] = [asset for asset in after['assets'] if not asset['name'].endswith('.aarch64.rpm')]
         self.assertRaises(ValueError, self.tags, [before, after])

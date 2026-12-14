@@ -154,7 +154,7 @@ See [self-update behavior and validation](self-updates.md).
 ## Local checks and packaging
 
 ```sh
-# Python 3.11+ and minisign required; no production credentials or GitHub access.
+# Python 3.11+, minisign and dpkg-deb required; no production credentials or GitHub access.
 python3 scripts/test-release.py
 # Disposable container matrix: real 0.5.1 assets, tampering, both verifiers,
 # OpenSSL 3.0, three shells, old-glibc/musl refusals. Requires Docker.
@@ -218,7 +218,7 @@ For the offline alternative in plan question 6 (key custody), keep building, att
      minisign -S -s /secure/path/rex-linux-release-backup.key -m "dist/$file" \
        -t "rex-linux $tag $file"
    done
-    # Same metadata verification gate as CI; requires all ten packages but no secrets.
+   # Same metadata verification gate as CI; requires all ten packages but no secrets.
    python3 scripts/sign-release.py --tag "$tag" --verify-only
    ```
 
@@ -243,11 +243,11 @@ For the offline alternative in plan question 6 (key custody), keep building, att
    gh release create "$tag" --repo "$repo" --draft --verify-tag \
      --title "Rex Rune ${tag#v}" --notes-file RELEASE-NOTES.md
    gh release upload "$tag" --repo "$repo" \
-      dist/*.tar.gz dist/*.deb dist/*.rpm dist/*.pkg.tar.zst dist/*.pkg.tar.zst.sig \
+     dist/*.tar.gz dist/*.deb dist/*.rpm dist/*.pkg.tar.zst dist/*.pkg.tar.zst.sig \
      dist/SHA256SUMS dist/SHA256SUMS.minisig \
      dist/latest.json dist/latest.json.minisig dist/install.sh dist/install.sh.minisig
    gh release view "$tag" --repo "$repo" --json isDraft,assets
-    # Only after confirming exactly the eighteen verified assets:
+   # Only after confirming exactly the eighteen verified assets:
    gh release edit "$tag" --repo "$repo" --draft=false --latest
    ```
 

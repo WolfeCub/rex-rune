@@ -55,8 +55,8 @@ def required_assets(tag, base):
 
 
 def rpm_assets(tag, base):
-    # Tags before 0.21.0 have no RPMs; their existing checksum lists stay valid.
-    if base == 'rex-rune-bin' and version(tag) >= (0, 21, 0):
+    # 0.20.1 was the last release without RPMs.
+    if base == 'rex-rune-bin' and version(tag) > (0, 20, 1):
         return {f'rex-rune-{tag[1:]}-1.{a}.rpm' for a in ARCHES}
     return set()
 

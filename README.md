@@ -22,7 +22,7 @@ client, launcher and icons, never the `rex` server.
 - **Linux.** Arch and Omarchy: `sudo pacman -Syu rex-rune-bin` after the one-time
   [repository and key setup](docs/install.md#arch-linux-and-omarchy-pacman).
   Fedora and openSUSE use the matching [RPM from GitHub Releases](docs/install.md#manual-download)
-  starting with v0.21.0. On Fedora, verify the download and run `sudo dnf install ./rex-rune-*.rpm`.
+  in releases after v0.20.1. On Fedora, verify the download and run `sudo dnf install ./rex-rune-*.rpm`.
   Other glibc 2.39+ systems use the signed installer:
   `curl --proto '=https' --tlsv1.2 -fsSL https://github.com/shuv1337/rex-rune/releases/latest/download/install.sh | sh`.
   `.deb`, tarball, Nix, signatures and uninstall are in

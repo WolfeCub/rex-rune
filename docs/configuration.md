@@ -84,6 +84,9 @@ Preferences are stored as JSON in `$XDG_CONFIG_HOME/rex-rune/workspace.json`
   when on). Set it to `false` or turn off **Prompt cool-down** in Settings →
   Interface → Prompts to skip the 10-second per-host wait after cancelling a
   script prompt;
+- whether this computer's Rex config also applies to sessions on other hosts
+  (`local_rex_config`, on by default and omitted when on; see
+  [Shortcuts](shortcuts.md#this-computers-rex-config-in-every-session));
 - the activity and notification choices (`notifications`), the Activity popup's
   last view (`activity_view`: `"session"` or `"priority"`, the default, omitted
   when saved), the tabs muted on this client (`muted_tabs`), automatic update
@@ -401,7 +404,7 @@ absent and unknown values; other stored values are `"always"`, `"active_pane"` a
 `"active_tab"`. Only existing glyphs are tinted; labels, status and terminal
 output stay unchanged. Always tints every header's glyph; Active pane and Active
 tab tint it only while its pane has the keyboard. The inert active/inactive
-preview uses the same renderer. Shell-theme styling remains deferred. See [count
+preview uses the same renderer. Shell-theme styling is not built yet. See [count
 checks](parity-2026-11/M2.8-tab-icons.md) and [colour checks and
 limits](parity-2026-11/M2.8-tab-icon-colours.md).
 

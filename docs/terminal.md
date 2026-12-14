@@ -4,12 +4,18 @@
 
 Rex Rune decodes terminal output with libghostty-vt (Ghostty) through the
 [`ghostty-vt`](../vendor/ghostty-vt/REX-RUNE.md) crate. The server owns terminal
-content, colours and split geometry; the client never recolours output locally.
+content, colours and split geometry. This client draws output as the program
+asked, apart from local display choices that affect only this client, such as
+the opt-in **Keep program backgrounds** and **Fade inactive panes**, the
+selection and search overlays, and the default background, which takes the
+chrome's ground colour when both are dark or both are light. More display
+options are [not built yet](parity-rules.md#soften).
 
 - **Cursor shapes** chosen by programs with DECSCUSR (block, bar or underline) in
   the focused pane; other panes show a hollow block. Settings → Terminal can
   choose a local default or **Force style** over program requests. Blinking
-  cursors draw steadily: terminal content does not animate.
+  cursors draw steadily; a blink setting is not built yet
+  ([#362](https://github.com/shuv1337/rex-rune/issues/362)).
 - **Underline styles** (single, double, curly, dotted and dashed) and colours that
   programs set with SGR 4:x and 58, and overlines (SGR 53).
 - **Box-drawing and block elements** (U+2500–U+259F) are drawn as shapes on whole
@@ -33,8 +39,10 @@ text (including one that soft-wraps across rows). Holding Ctrl over a link
 underlines it, shows a hand pointer and, after a moment, a tooltip naming its real
 target, so OSC 8 text cannot disguise where it goes. Ctrl+click works over
 programs that track the mouse too; clicks elsewhere still go to the program. Other
-schemes, `file://` among them, are never opened, since output may come from a
-remote host.
+schemes, `file://` among them, are not opened, since output may come from a
+remote host. Opening `file:` links is
+[agreed in principle only](parity-rules.md#agreed-in-principle-only): it waits
+for its own security review, and until then they stay refused.
 
 ## Search
 

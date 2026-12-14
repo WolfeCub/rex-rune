@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- **Move tab to previous session** and **Move tab to next session** append the current tab to a neighbouring session on the same host (Rex API 22+). You stay in the current session. Find them in Commands or assign keys in Settings → Shortcuts.
+
 ### Changed
 
 - Rex Rune negotiates [Rex Server API revisions 0 through 41](docs/server-api41.md). Program resume now explains when Rex could not find the program or found only a different file in its working directory.

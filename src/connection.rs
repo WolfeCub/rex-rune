@@ -982,7 +982,7 @@ pub const UNDO_CLOSE_DISCONNECTED: &str = "Connect to the host to undo a close";
 pub const TRANSFER_WINDOW_MIN_API_REVISION: u32 = 22;
 const IDEMPOTENT_CREATE_MIN_API_REVISION: u32 = 26;
 
-/// Server-owned layout changes from a single, completed pointer gesture.
+/// Server-owned layout changes from a completed drop or a tab transfer command.
 #[derive(Debug)]
 pub enum LayoutDrop {
     MoveSession(session::Move),

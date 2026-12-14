@@ -128,6 +128,11 @@ Because `shuv1337/rex-rune` is a public repository and Jog refuses fork PRs, `pu
     `floating_tests/drag.rs` covers pointer drag/resize, z-order, cancellation and ghost
     captures (`floating_drag_ghost_draw`, `floating_resize_ghost_draw`). `font_size.rs`: terminal font size actions. `help.rs`: Rex help.
   - `drag.rs`: tab and session reordering, same-host tab transfers (API 22+), and tiled-pane swaps.
+    The unbound, local-only `client.tab.move_to_previous_session` and
+    `client.tab.move_to_next_session` actions use the same `LayoutDrop::TransferWindow`
+    path. `tabs.rs` resolves the foreground tab and steps in the host's session order
+    without wrapping. Check both directions with `scripts/independent-tabs-private.py
+    --transfer 22` or `--transfer 41`, and the refusal with `--transfer 21`.
     Sessions reorder from their sidebar rows and from the switcher's rows (`Item::Switcher`,
     `Rail::Switcher`; unfiltered list only and no handler on any other row, the bar over the
     popup, the highlight held until release, ended when a mouse leaves the window) with the

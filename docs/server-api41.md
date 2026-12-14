@@ -68,6 +68,12 @@ Moving a **whole tab** is different. [API 22](server-api24.md) already has
 and 41. Omitting `before_window_id` and `focus` appended it without changing
 the destination's active tab. Moving the last window left the source empty.
 
+**Move tab to previous session** and **Move tab to next session** are
+local Commands with no default keys. They use the same request as a drop on
+a session row. They stop at the ends of this host's session list, append the
+foreground tab and stay in the source session. The current tab there becomes
+the tab at the old position, or the last tab if that position is gone.
+
 ## Private checks
 
 On Linux, `rex-probe --version-only` negotiated 41 with preview.3 and 21
@@ -83,16 +89,32 @@ Program Resume checked that a trusted bare name had an absolute path only
 in reads from 38, never in the event or worker output. Undo close restored
 the original PTY for pane, tab and session on both servers.
 
+Two host workers transferred a split both ways at 22 and 41. The observing
+client saw the same window and block IDs appended without switching tabs.
+Moving the only tab left the source selected and empty. Undo close still
+restored a tab closed before the move. On the return trip the sending client
+fell back to the remaining tab. A fresh stream reached the same focused shell
+(PID and shell variable checked). At pinned and actual 21 the tab stayed put
+and the source accepted another request. The mock wire tests also check
+zero sends at 21, stale epochs and no replay after a lost reply.
+
 To repeat, set `preview` and `old` to the absolute paths of the extracted
 preview.3 and snapshot 2562 executables. The scripts use private HOME,
 XDG folders, state and sockets under `TMPDIR`.
 
 ```sh
 cargo build --locked --no-default-features --bin rex-probe \
-  --example api_compat_probe --example program_resume_probe --example undo_close_probe
+  --example api_compat_probe --example program_resume_probe --example undo_close_probe \
+  --example independent_tabs_probe
 probes="${CARGO_TARGET_DIR:-target}/debug/examples"
 python3 scripts/api-compat-private.py --max-revision 41 --rex "$preview" \
   --probe "$probes/api_compat_probe"
 python3 scripts/program-resume-private.py "$probes/program_resume_probe" "$preview" "$old"
 python3 scripts/undo-close-private.py "$probes/undo_close_probe" "$old" --api41 "$preview"
+for rev in 21 22 41; do
+  python3 scripts/independent-tabs-private.py --probe "$probes/independent_tabs_probe" \
+    --rex "$preview" --transfer "$rev"
+done
+python3 scripts/independent-tabs-private.py --probe "$probes/independent_tabs_probe" \
+  --rex "$old" --transfer 21
 ```

@@ -37,6 +37,8 @@ const IDS: &[&str] = &[
     "tab.next_global",
     "tab.previous_global",
     "focus_history.tab",
+    "tab.move_to_previous_session",
+    "tab.move_to_next_session",
     "tab.mute",
     "tab.move_left",
     "tab.move_right",
@@ -950,6 +952,118 @@ fn close_session_asks_first_and_names_the_session() {
     assert!(ws.panel.is_none());
     assert!(!command(&ws, "session.close").entry.enabled);
     std::fs::remove_file(&ws.settings_path).ok();
+}
+
+#[test]
+fn tab_transfers_append_the_foreground_tab_in_this_hosts_session_order() {
+    for (action, id, destination) in [
+        (
+            actions::MOVE_TAB_PREVIOUS,
+            "tab.move_to_previous_session",
+            "z",
+        ),
+        (actions::MOVE_TAB_NEXT, "tab.move_to_next_session", "a"),
+    ] {
+        let (mut ws, first, second) = fixture();
+        let model = &mut ws.hosts[0].model;
+        model.sessions = vec![session("z"), session("s"), session("a")];
+        model.protocol.api_revision = Some(22);
+        model.connection_epoch = 42;
+        model.foreground_window = Some("single".into());
+        let spec = actions::find(action).unwrap();
+        assert!(spec.requires_person() && matches!(spec.remote(), actions::Remote::Never(_)));
+        assert!(!spec.accepts(&json!({"session_id":"u"})));
+        let entry = command(&ws, id).entry;
+        assert!(entry.keys.is_empty());
+        assert!(ws.shortcut_rows().iter().any(|row| row.action == action
+            && row.title == entry.label
+            && row.keys.is_empty()
+            && row.recordable));
+        choose(&mut ws, id);
+        let HostCommand::LayoutDrop {
+            epoch: 42,
+            operation,
+        } = first.try_recv().unwrap()
+        else {
+            panic!("expected a transfer on the current connection");
+        };
+        assert_eq!(
+            operation.wire(),
+            (
+                "session.transfer_window",
+                json!({
+                    "session_id":"s", "window_id":"single", "to_session_id":destination
+                })
+            )
+        );
+        assert!(first.is_empty() && second.is_empty());
+        assert_eq!(ws.model().selected.as_deref(), Some("s"));
+        assert_eq!(ws.model().view().unwrap().windows.len(), 2);
+    }
+}
+
+#[test]
+fn tab_transfer_rows_and_dispatch_share_the_same_boundaries() {
+    for (connected, revision, reason) in [
+        (false, Some(41), "Host disconnected"),
+        (true, None, "Requires Rex Server API 22 or later"),
+        (true, Some(21), "Requires Rex Server API 22 or later"),
+        (true, Some(41), "No previous session"),
+    ] {
+        let (mut ws, first, second) = fixture();
+        let model = &mut ws.hosts[0].model;
+        model.connected = connected;
+        model.protocol.api_revision = revision;
+        let entry = command(&ws, "tab.move_to_previous_session").entry;
+        assert!(!entry.enabled);
+        assert_eq!(entry.detail, reason);
+        run(&mut ws, actions::MOVE_TAB_PREVIOUS);
+        assert_eq!(notices(&ws).last(), Some(&reason));
+        assert!(first.is_empty() && second.is_empty());
+    }
+    let (mut ws, first, second) = fixture();
+    ws.hosts[0].model.protocol.api_revision = Some(41);
+    ws.hosts[0].model.sessions.reverse();
+    run(&mut ws, actions::MOVE_TAB_NEXT);
+    assert_eq!(notices(&ws).last(), Some(&"No next session"));
+    ws.hosts[0].model.views.clear();
+    run(&mut ws, actions::MOVE_TAB_PREVIOUS);
+    assert_eq!(notices(&ws).last(), Some(&"No tab to move"));
+    assert!(first.is_empty() && second.is_empty());
+}
+
+#[test]
+fn tab_transfer_shortcut_never_types_into_the_pane_even_at_the_end() {
+    let (mut ws, first, second) = fixture();
+    ws.hosts[0].model.protocol.api_revision = Some(41);
+    let (sender, pty) = flume::unbounded();
+    live_terminal(&mut ws, "block:b", &sender);
+    overrides(
+        &mut ws,
+        json!([{"keys":"q","action":actions::MOVE_TAB_NEXT}]),
+    );
+    let mut rt = runtime(ws);
+    press(&mut rt, Key::Text("q".into()));
+    rt.update(|s, _| s.hosts[0].model.sessions.reverse());
+    press(&mut rt, Key::Text("q".into()));
+    assert_eq!(notices(&rt.state).last(), Some(&"No next session"));
+    let moves: Vec<_> = first
+        .try_iter()
+        .filter_map(|cmd| match cmd {
+            HostCommand::LayoutDrop { operation, .. } => Some(operation.wire()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        moves,
+        [(
+            "session.transfer_window",
+            json!({
+                "session_id":"s", "window_id":"split", "to_session_id":"t"
+            })
+        )]
+    );
+    assert!(second.is_empty() && sent_keys(&pty).is_empty());
 }
 
 #[test]

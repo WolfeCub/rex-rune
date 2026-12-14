@@ -43,6 +43,8 @@ client, launcher and icons, never the `rex` server.
 - **Tab management.** Close, rename, mute, reorder in server order, close other
   tabs or fill the toolbar; optional generated program and directory titles, and
   optional tab numbers (each tab's position, the index **Go to tab** takes).
+  On API 22+, Commands can move the current tab to the previous or next
+  session on this host. You stay in the source session.
   Close confirmation defaults to **Always**. Choose **Never** under Settings →
   Interface → Closing to close captured panes, tabs, sessions and floating
   layers without asking, or **If a program is running** to skip the question

@@ -4,6 +4,8 @@
 
 ### Changed
 
+- Parity with the official Rex clients is now Rex Rune's first product principle. Rules that refused a feature on principle, such as a cursor that never blinks or a toolbar fixed along the top, are now defaults that an option may change. [The parity ledger](docs/parity-rules.md) lists each rule, what the official clients ship, what is not built yet and the 13 rules that stay firm.
+- This is a change to the written rules only and changes no behaviour by itself. Opening `file:` links, opening a download, more remote-control actions and client port forwarding each wait for their own security review and stay as they are until then.
 - Rune advances 89 commits from `1830f3f9` to `8de8c1c3`. While a window is covered, Rune sends routine changes to active screen readers at most once a second without redrawing the window ([#6957](https://github.com/anomalyco/rune/pull/6957)). On X11, new windows request keyboard focus when they appear ([#6970](https://github.com/anomalyco/rune/pull/6970)). On Macs, Rune restores smooth motion when a 120 Hz ProMotion display gets stuck at a lower frame rate ([#6852](https://github.com/anomalyco/rune/pull/6852)).
 - Rune advances 154 commits from `b3adba15` to `1830f3f9`. It handles Wayland display loss during shutdown ([#6726](https://github.com/anomalyco/rune/pull/6726)), reduces accessibility work during motion ([#6704](https://github.com/anomalyco/rune/pull/6704), [#6757](https://github.com/anomalyco/rune/pull/6757), [#6820](https://github.com/anomalyco/rune/pull/6820)) and can render headless captures on the CPU when only software OpenGL is available ([#6810](https://github.com/anomalyco/rune/pull/6810)).
 

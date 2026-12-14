@@ -120,7 +120,9 @@ client, launcher and icons, never the `rex` server.
   OpenCode, Pi and OMP; signed update checks, channel guidance and **Update now**
   for eligible install.sh and pacman installs.
 
-This is a focused compatibility client, not full Rex parity; ordinary attachment
+Rex Rune does not yet do everything the official Rex clients do. Parity with
+them is the aim, and [the parity ledger](docs/parity-rules.md) lists what is
+built, what is not built yet and the rules that stay firm. Ordinary attachment
 never creates or destroys sessions or invents server layout.
 
 ## Platform support
@@ -254,8 +256,9 @@ hit a bug, have a feature idea, or have a change on a fork branch or commit you
 want considered, open an issue and link to it. Maintainers harvest changes from
 forks, cherry-pick or rewrite what fits, and credit the author with a
 `Co-authored-by:` trailer and in [CHANGELOG.md](CHANGELOG.md). See
-[AGENTS.md](AGENTS.md) for conventions, and [DESIGN.md](DESIGN.md) /
-[PRODUCT.md](PRODUCT.md) for design and product intent. The [fork harvest
+[AGENTS.md](AGENTS.md) for conventions, [DESIGN.md](DESIGN.md) /
+[PRODUCT.md](PRODUCT.md) for design and product intent, and the
+[parity ledger](docs/parity-rules.md) for which rules are firm. The [fork harvest
 record](docs/fork-harvest-2026-11.md) describes the approach.
 
 ## License and credits

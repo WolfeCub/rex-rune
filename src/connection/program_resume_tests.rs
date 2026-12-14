@@ -111,7 +111,7 @@ impl Mock {
             &mut HashMap::new(),
             &mut self.state,
             &mut self.sweep,
-            None,
+            &keymap::Declared::default(),
             &mut server_info::Reader::default(),
             &mut hosts::Reader::default(),
         )

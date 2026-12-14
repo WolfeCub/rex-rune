@@ -55,12 +55,8 @@ jobs:
         include:
           - runner: ${{ (contains(fromJSON('["push","merge_group","schedule","workflow_dispatch","repository_dispatch","release"]'), github.event_name) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id && contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.pull_request.author_association))) && 'jog-8vcpu' || 'ubuntu-24.04' }}
             arch: x86_64
-            nfpm_arch: x86_64
-            nfpm_sha256: 494554fc9105c0bcea5c5e8e6cb9b4ac155ff5b22f27501c9e9e8d8803ca1c15
           - runner: ubuntu-24.04-arm
             arch: aarch64
-            nfpm_arch: arm64
-            nfpm_sha256: c8fbda66464c76d0dff238ac6edbca5d818c14b333a10611f7dd9a492b7cefde
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -97,14 +93,18 @@ jobs:
         run: cargo build --locked --release --bin rex-rune
       - name: Fetch pinned nFPM
         env:
-          NFPM_ARCH: ${{ matrix.nfpm_arch }}
-          NFPM_SHA256: ${{ matrix.nfpm_sha256 }}
+          ARCH: ${{ matrix.arch }}
         run: |
           version=2.49.2
-          archive="nfpm_${version}_Linux_${NFPM_ARCH}.tar.gz"
+          case "$ARCH" in
+            x86_64) nfpm_arch=x86_64; digest=494554fc9105c0bcea5c5e8e6cb9b4ac155ff5b22f27501c9e9e8d8803ca1c15 ;;
+            aarch64) nfpm_arch=arm64; digest=c8fbda66464c76d0dff238ac6edbca5d818c14b333a10611f7dd9a492b7cefde ;;
+            *) exit 1 ;;
+          esac
+          archive="nfpm_${version}_Linux_${nfpm_arch}.tar.gz"
           cd "$RUNNER_TEMP"
           curl --proto '=https' --tlsv1.2 --retry 5 -fsSLO "https://github.com/goreleaser/nfpm/releases/download/v$version/$archive"
-          echo "$NFPM_SHA256  $archive" | sha256sum --check --strict
+          echo "$digest  $archive" | sha256sum --check --strict
           mkdir nfpm-bin
           tar -xzf "$archive" -C nfpm-bin nfpm
           echo "$RUNNER_TEMP/nfpm-bin" >> "$GITHUB_PATH"
@@ -188,6 +188,7 @@ jobs:
           if-no-files-found: error
 
   rpm-tests:
+    name: rpm-tests (${{ matrix.distro }})
     needs: build
     runs-on: ubuntu-24.04
     strategy:
@@ -211,6 +212,7 @@ jobs:
         env:
           TEST_DISTRO: ${{ matrix.distro }}
           TEST_IMAGE: ${{ matrix.image }}
+        shell: bash
         run: |
           mkdir rpm-evidence
           bash scripts/test-rpm.sh "$TEST_DISTRO" "$TEST_IMAGE" 2>&1 | tee "rpm-evidence/$TEST_DISTRO.txt"

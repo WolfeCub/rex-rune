@@ -30,6 +30,7 @@ for arch in x86_64 aarch64; do
     payload=$(mktemp -d)
     rpm2cpio "$package" | (cd "$payload" && cpio -idm --quiet)
     grep -qx 'channel=rpm' "$payload/usr/share/rex-rune/channel"
+    test "$(stat -c '%a' "$payload/usr/share/rex-rune/channel")" = 644
     # Compare every payload file and symlink, except for the intentionally different marker.
     cp "/deb/$arch/usr/share/rex-rune/channel" "$payload/usr/share/rex-rune/channel"
     diff -r --no-dereference "/deb/$arch/usr" "$payload/usr"

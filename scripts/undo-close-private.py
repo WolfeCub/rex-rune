@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Verify the production undo-close worker on disposable API 21, API 13 and API 37 servers.
+"""Verify the production undo-close worker on disposable API 21, 13, 37 and 41 servers.
 
 Build `cargo build --locked --no-default-features --example undo_close_probe`.
 Pass that executable and the exact Rex server executables: an API 21 server, optionally an
-API 13 server, and with --api37 an API 37 server, where closes carry `undoable_for_secs`.
-`--only-api37` skips the older servers. On API 37 the probe also checks the Undo Close time
-limit, which takes about 40 seconds: a close under the 30 second limit can be undone while it
-is held and not after it, and a close with the limit Off ends its shell at once.
+API 13 server, and with --api37 or --api41 a server where closes carry `undoable_for_secs`.
+`--only-api37` and `--only-api41` skip the other servers. From API 33 the probe also checks the
+Undo Close time limit, which takes about 40 seconds: a close under the 30 second limit can be
+undone while it is held and not after it, and a close with the limit Off ends its shell at once.
 No default Rex, HOME, socket, or interactive desktop is used.
 """
 import argparse
@@ -65,13 +65,16 @@ if __name__ == "__main__":
     parser.add_argument("api21", type=Path, nargs="?")
     parser.add_argument("api13", type=Path, nargs="?")
     parser.add_argument("--api37", type=Path)
+    parser.add_argument("--api41", type=Path)
     parser.add_argument("--only-api37", type=Path, help="check an API 37 server alone")
+    parser.add_argument("--only-api41", type=Path, help="check an API 41 server alone")
     args = parser.parse_args()
-    if args.only_api37:
-        args.api21, args.api13, args.api37 = None, None, args.only_api37
+    if args.only_api37 or args.only_api41:
+        args.api21, args.api13 = None, None
+        args.api37, args.api41 = args.only_api37, args.only_api41
     elif args.api21 is None:
-        parser.error("an API 21 server is required unless --only-api37 names the server")
-    servers = [(args.api21, 21), (args.api13, 13), (args.api37, 37)]
+        parser.error("an API 21 server is required unless --only-api37 or --only-api41 names one")
+    servers = [(args.api21, 21), (args.api13, 13), (args.api37, 37), (args.api41, 41)]
     servers = [(path, revision) for path, revision in servers if path is not None]
     resolved = [(path.resolve(strict=True), revision) for path, revision in servers]
     if Path("/usr/bin/rex") in [path.absolute() for path, _ in servers] + [p for p, _ in resolved]:

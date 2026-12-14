@@ -3,7 +3,7 @@
 Rex `1.0.2-preview.1` advertises API **0 through 37**. Rex Rune 0.16.4 offers
 at most 31, so it negotiates 31 with it; the refreshed SDK lets Rex Rune
 negotiate 37, and it still negotiated 21 with snapshot 2562.
-[API 28-31](server-api28.md) covers the previous range.
+[API 28-31](server-api28.md) covers the previous range and [API 38-41](server-api41.md) the next.
 
 ## Server build
 

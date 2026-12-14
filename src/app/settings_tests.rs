@@ -112,7 +112,7 @@ fn interface_defaults_and_terminal_padding_fit_both_page_widths() {
 fn terminal_with_the_standard_linux_metrics_reaches_cursor_in_the_first_view() {
     let mut ws = workspace();
     ws.settings.font_size = 11.;
-    ws.terminal_family = Some("IBM Plex Mono");
+    ws.fonts.terminal = Some("IBM Plex Mono");
     ws.perform(Intent::Settings, &mut rune::Tx::default());
     ws.open_section(SettingsSection::Terminal);
     let mut rt = runtime_at(ws, (1280., 800.));

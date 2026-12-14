@@ -219,16 +219,6 @@ pub struct Workspace {
     /// Last resize awaiting the one-second settle delay before saving preferences.
     pub resized: Option<std::time::Instant>,
     pub sidebar: rune_kit::PaneState,
-    /// The resolved terminal family, or None when the requested one isn't installed.
-    pub terminal_family: Option<&'static str>,
-    /// The platform's monospaced family the grid uses instead when that is None
-    /// (`fonts::Fonts::stand_in`); None as well leaves bundled IBM Plex Mono.
-    pub stand_in_family: Option<&'static str>,
-    /// The family this launch asked for, after `--font`.
-    pub launch_font: String,
-    /// The saved family when the client started, to tell a pending font change from the
-    /// active one.
-    pub launch_saved_font: String,
     pub fonts: super::font_picker::FontState,
     pub title: String,
     #[cfg(test)]
@@ -356,9 +346,8 @@ impl Workspace {
         env_endpoint: Option<&str>,
         mut connect: impl FnMut(&mut Self, usize, bool),
     ) -> Self {
-        let launch_font = options.fonts(&settings).0.to_owned();
-        let launch_saved_font = settings.font_family.clone();
-        let fonts = super::font_picker::FontState::new(&options, &settings);
+        let mut fonts = super::font_picker::FontState::new(&options, &settings);
+        fonts.terminal = terminal_family;
         let explicit_endpoint = options.endpoint.as_deref().or(env_endpoint);
         let explicit_launch =
             explicit_endpoint.is_some() || options.session.is_some() || options.creates_session();
@@ -505,10 +494,6 @@ impl Workspace {
             viewport: [1440., 900.],
             resized: None,
             sidebar,
-            terminal_family,
-            stand_in_family: None,
-            launch_font,
-            launch_saved_font,
             fonts,
             title: "Rex".into(),
             #[cfg(test)]
@@ -1064,6 +1049,9 @@ impl Workspace {
                     "Returned client action skipped: only the person at this computer can step through focus history."
                 } else if queued.action.action == super::commands::CLOSE_SESSION {
                     "Returned client action skipped: only the person at this computer can close a session."
+                } else if matches!(queued.action.action.as_str(),
+                    super::actions::MOVE_TAB_PREVIOUS | super::actions::MOVE_TAB_NEXT) {
+                    "Returned client action skipped: only the person at this computer can move a tab between sessions."
                 } else if matches!(queued.action.action.as_str(),
                     super::slots::SPLIT_RIGHT | super::slots::SPLIT_DOWN | super::slots::CLOSE_SPLIT
                         | super::slots::SWAP_SLOTS | super::slots::EQUALIZE_SPLITS) {

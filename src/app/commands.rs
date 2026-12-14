@@ -730,6 +730,20 @@ impl Workspace {
                     row.enabled(in_session && several)
                 }
             },
+            Command::action(
+                "tab.move_to_previous_session",
+                G,
+                "Move tab to previous session",
+                actions::MOVE_TAB_PREVIOUS,
+            )
+            .blocked_by(self.tab_transfer(-1).err()),
+            Command::action(
+                "tab.move_to_next_session",
+                G,
+                "Move tab to next session",
+                actions::MOVE_TAB_NEXT,
+            )
+            .blocked_by(self.tab_transfer(1).err()),
         ]);
         if let Some(entries) = self.tab_commands() {
             rows.extend(

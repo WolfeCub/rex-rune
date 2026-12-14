@@ -335,7 +335,7 @@ fn reload_reads_local_overrides_and_requests_the_active_hosts_lua_reload_without
 #[test]
 fn unsupported_actions_are_explicit_in_problems_and_dispatch_without_side_effects() {
     let name = "pane.move_to_new_tab";
-    let overrides = Overrides::parse(&json!([{"keys":"ctrl+alt+q","action":name}]));
+    let overrides = Overrides::parse(&json!([{"keys":"q","action":name}]));
     let map = actions::resolve(&overrides);
     assert_eq!(map.diagnostics.len(), 1);
     assert!(
@@ -344,10 +344,39 @@ fn unsupported_actions_are_explicit_in_problems_and_dispatch_without_side_effect
             .contains("recognized but not supported")
     );
     assert!(!map.diagnostics[0].message.contains("unknown action"));
-    let (mut ws, rx) = tabbed_workspace("split");
-    run(&mut ws, name, Value::Null);
-    assert!(requests(&rx).is_empty());
-    assert!(ws.panel.is_none());
+    for revision in [37, 41] {
+        let (mut ws, rx) = tabbed_workspace("split");
+        ws.hosts[0].model.protocol.api_revision = Some(revision);
+        run(&mut ws, name, Value::Null);
+        assert!(ws.panel.is_none());
+        assert!(
+            ws.commands()
+                .iter()
+                .all(|c| !c.entry.label.starts_with("Move pane to new tab"))
+        );
+        ws.pane_menu("block:b".into(), None);
+        assert!(
+            ws.entries()
+                .iter()
+                .all(|e| !e.label.starts_with("Move pane to new tab"))
+        );
+        assert!(rx.is_empty());
+
+        let (mut ws, rx) = tabbed_workspace("split");
+        ws.hosts[0].model.protocol.api_revision = Some(revision);
+        ws.local_keymap = actions::resolve(&overrides);
+        let (sender, pty) = flume::unbounded();
+        live_terminal(&mut ws, "block:b", &sender);
+        let mut rt = runtime(ws);
+        press(&mut rt, Key::Text("q".into()));
+        assert!(
+            rt.state
+                .notices
+                .iter()
+                .any(|n| n.text == compatibility::NEW_TAB)
+        );
+        assert!(requests(&rx).is_empty() && sent_keys(&pty).is_empty());
+    }
 }
 
 fn with_modes(ws: &mut Workspace, exclusive: bool) {

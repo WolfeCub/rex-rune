@@ -25,6 +25,7 @@ mod font_picker;
 mod font_size;
 mod fonts;
 mod help;
+mod home;
 mod input;
 mod integrations;
 mod keycaps;

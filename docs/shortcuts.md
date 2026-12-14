@@ -221,12 +221,78 @@ uses defaults and appears in Settings → Shortcuts → Problems.
 Layers run lowest to highest: **built-in defaults → each server’s Rex config →
 shortcuts.json → recorded shortcuts**. The app sends its defaults, override layers
 and action registry to `client.keymap`; `rex.bind`, `rex.unbind`, Lua-function
-sequences and config-file actions participate in the same resolution. The active
-host’s map is used, not a union of hosts. When that host is offline, has not
-answered, or rejects the keymap request, local defaults plus overrides work
-instead. A keymap error never disconnects the host; Settings → Shortcuts retains
-its explanation. Config changes refresh by hash and server instance, and every
-reconnect registers again.
+sequences and config-file actions participate in the same resolution. When the
+session's host is offline, has not answered, or rejects the keymap request, local
+defaults plus overrides work instead, or this computer's own keymap while [its
+config applies](#this-computers-rex-config-in-every-session). A keymap error never
+disconnects the host; Settings → Shortcuts retains its explanation. Config changes
+refresh by hash and server instance, and every reconnect registers again. A host's
+own keymap stays in effect until its replacement arrives.
+
+### This computer's Rex config in every session
+
+When a Rex server runs on the computer Rex Rune runs on, its config also applies to
+sessions on other hosts, as in Rex for Mac and Windows
+([#379](https://github.com/shuv1337/rex-rune/issues/379)). For a session on another
+host the layers are, lowest to highest: **built-in defaults → that host’s Rex config →
+this computer’s Rex config → shortcuts.json → recorded shortcuts**. This computer's
+config wins a key both bind, its `rex.unbind` removes the host's binding on that
+key, and the host's config adds whatever is left free. A mode both define by the same
+name is one mode, with this computer's keys first; a mode is exclusive when this
+computer's config says so, or when the host's does and the mode still holds one of the
+host's keys. Sessions on this computer keep their layers as above.
+
+What it needs and what it never does:
+
+- "This computer's server" is the saved host whose address is exactly this user's own
+  Rex socket (the default first host), and only while Rex Rune is already connected
+  to it. A server reached at any other address, `REX_SERVER`, SSH or HTTPS included,
+  is never taken for it, and there is no setting to pick another one. Rex Rune never starts, stops, probes or reconfigures a server for this, makes
+  no extra connection and creates no session. With no such host, or while its server
+  is not running, every host keeps its own keymap, and the layer arrives when the
+  server does. Windows has no local socket transport yet, so nothing changes there.
+- The Rex servers still do all the resolving. Each host gets the same `client.keymap`
+  request as before. Rex Rune then sends the host's resolved bindings (keys, action
+  names and arguments) to this computer's server as a lower layer and uses the map it
+  returns. Nothing from this computer's config is sent to another host.
+- A host that runs as the same machine and account as this computer's server reads
+  the same files, so it is not layered.
+- A host that is offline, has not answered or rejected the keymap request has no
+  config to layer under: this computer's own keymap is used for it.
+- A stale layered map is never used: when this computer's config or the host's is
+  reloaded, this computer's server goes away, the host reconnects or the switch is
+  turned off, the layered map is dropped at once, a pending key sequence is dropped
+  and a key mode entered under it ends at that moment, not when the new map arrives.
+  Until it does, the host's own keymap applies, as it does without this feature.
+  Nothing typed so far is replayed. If this computer's server refuses the request, the host
+  keeps its own keymap and Settings → Shortcuts says why.
+
+What runs where, for a session on another host:
+
+| Binding | What happens |
+| --- | --- |
+| A client action (`client.tab.new`, `pane.split`, `client.mode.enter`…), from either config | Runs in Rex Rune, on the session on screen |
+| The host's own custom action or Lua function | Sent to the host, as before |
+| A block action (`com.superlogical.terminal.reset`…), from either config | Sent to the host that owns the block |
+| A custom action (`rex.action`) of this computer's config | Skipped: it cannot run for a session on another host yet. The key goes to the next binding on it, or to the terminal |
+| A Lua function bound in this computer's config | Skipped the same way: Rex's `client.key` only reaches the server that owns the session |
+
+Settings → Shortcuts lists each skipped kind once under Problems, and its rows say
+which config a binding comes from ("This computer's Rex config, init.lua:12",
+"devbox's Rex config, keys.lua:3"). A host's binding is never treated as this
+computer's, whatever the host reports as its source. Remote control and its per-host
+consent are unchanged.
+
+Turn it off with **Use this computer's Rex config in every session** in Settings →
+Shortcuts (on by default; `"local_rex_config": false` in workspace.json). Off, every
+request Rex Rune sends is what it sent before this feature. The switch is disabled,
+with the reason, when no saved host is this computer's server or it is not running.
+Any single binding can still be replaced or removed by recording over it or with a
+`null` entry in shortcuts.json.
+
+Known limit: recorded shortcuts and `shortcuts.json` are declared to every connected
+host, as they always were. An entry that names one of this computer's custom actions
+therefore sends that name and its arguments to those hosts too.
 
 ## Rex action compatibility
 
@@ -243,6 +309,7 @@ allowed set below is unchanged.
 | Supported | `pane.resize` takes `direction` (`left/right/up/down`) and optional positive numeric `amount` (percentage points of the split, default 5). It moves the next border from server geometry, clamped like a divider drag. `pane.balance` evenly distributes branches along each same-direction split chain; `pane.move` swaps with the neighbour in `direction`. |
 | Supported | `pane.rename`, `pane.close_others` (confirmation), `pane.move_to_tab` (picker for another tab in the same session; optional `window_id`). No program is restarted by a move. |
 | Supported | `session.close/next/previous/refresh`; `client.host.switch/add/remove`; `client.tab.close_others` and `client.tab.move` (`direction`: `left/right` or `backward/forward`). |
+| Supported | `client.tab.move_to_previous_session` and `client.tab.move_to_next_session` (API 22+, no arguments, unbound). In Commands, move the current tab to the end of the adjacent session on this host. You stay in the source session. Neither command wraps. |
 | Supported | `pane.select_all`, `pane.focus_next/focus_previous`, `client.font.increase/decrease/reset`, and `client.scroll.page_up/page_down` (one visible page). |
 | Supported | `client.mode.enter` (`name`, optional boolean `once`), `client.mode.exit/exit_all`: host-defined modes, nesting, sequences, exclusive modes, blocked keys and Escape to leave. The innermost active mode, a once mode included, is named in a toolbar chip for as long as it lasts. |
 | Aliases | `pane.focus.left/right/up/down`, `pane.split.left/right/up/down/auto`, `pane.move.left/right/up/down`; `client.tab.move.backward/forward`; `client.find.open/next/previous` for `client.search[.next/.previous]`; `client.theme.change` for `client.theme.choose`. Find next/previous also accept `when = "searching"`. |
@@ -250,7 +317,8 @@ allowed set below is unchanged.
 | Recognized, not supported | `pane.move_to_new_tab`: the supported server API cannot create a window containing an existing block; `session.new_window` starts new programs. This produces an explicit Problems diagnostic and a notice when invoked, not a silent no-op. |
 | Not applicable | Mac system permissions, Quick Look and Sparkle updater actions. Native multi-window, floating-pane controls and other reference actions not listed here are not implemented by this compatibility pass. |
 
-Declare modes in the host's `init.lua`, using [Rex's key-mode
+Declare modes in the host's `init.lua` (or this computer's, which then applies to
+every session; see above), using [Rex's key-mode
 syntax](https://www.superlogical.com/rex/docs/customize/key-modes); local
 `shortcuts.json` can bind entry/exit actions but does not define mode-scoped keys.
 Leaving a mode, running a once mode's key or Exit all key modes takes the chip

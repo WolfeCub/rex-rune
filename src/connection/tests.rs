@@ -25,6 +25,8 @@ mod keymap_tests;
 mod launch_tests;
 #[path = "layout_drop_tests.rs"]
 mod layout_drop_tests;
+#[path = "merged_keymap_tests.rs"]
+mod merged_keymap_tests;
 #[path = "navigation_tests.rs"]
 mod navigation_tests;
 #[path = "perform_tests.rs"]

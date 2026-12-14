@@ -15,15 +15,16 @@ ownership of source files and deeper internals, see [AGENTS.md](../AGENTS.md).
   OpenGL/EGL for Rune's fallback, xkbcommon, fontconfig and the Wayland/X11
   client libraries. For other platforms, see [macOS](#macos) and
   [Windows](#windows).
-- A running Rex server that supports an API revision from 0 through 37.
-  Compatibility records cover Linux servers **1.0.2-preview.1 (`e4ea8225`, API 37)**,
+- A running Rex server that supports an API revision from 0 through 41.
+  Compatibility records cover Linux servers **1.0.2-preview.3 (`b74a3a36`, API 41)**,
+  **1.0.2-preview.1 (`e4ea8225`, API 37)**,
   **0.1.0-snapshot.2870 (`e48af6d4`, API 31)**,
   **0.1.0-snapshot.2714 (`165f3ad2`, API 27)**,
   **0.1.0-snapshot.2670 (`b070aae6`, API 24)**,
   **0.1.0-snapshot.2562 (`9e2eef1`, API 21)**,
   **0.1.0-snapshot.2563 (`14f6d7f`, API 21)**,
   **0.0.1794323808-g757adf (API 13)** and **0.1.0-preview.14 (`7e460d0`, API 12)**;
-  see [API 32-37 compatibility](server-api37.md),
+  see [API 38-41 compatibility](server-api41.md), [API 32-37 compatibility](server-api37.md),
   [API 28-31 compatibility](server-api28.md), [API-27 compatibility](server-api27.md),
   [API-24 compatibility](server-api24.md),
   [API-21 compatibility results](server-api21.md),
@@ -420,7 +421,7 @@ through `[patch]` in [`Cargo.toml`](../Cargo.toml):
   Apache-2.0), plus a re-filter of a scroll view's rows when it scrolls, so
   rows a scroll brings into view reach AT-SPI (#271).
 - [`vendor/rexrs/`](../vendor/rexrs/REX-RUNE.md): `a10y/rexrs` at `780be3f` (MIT
-  OR Apache-2.0), plus revision-37 generated types, explicit API-revision range
+  OR Apache-2.0), plus revision-41 generated types, explicit API-revision range
   negotiation and preservation of an empty `attach_session_ids`.
 - [`vendor/ghostty-vt/`](../vendor/ghostty-vt/REX-RUNE.md): the crates.io
   `ghostty-vt` 0.8.0 source (Apache-2.0; Ghostty itself is MIT), plus a safe

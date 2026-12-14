@@ -387,8 +387,11 @@ any 30-second period, including attempts that fail to start the opener. Invalid
 URLs and busy-opener refusals do not count. If four remote URL openers are still
 running across all hosts, further requests are refused until one finishes.
 Linux and BSD use `xdg-open`; macOS uses `open`. Windows does not offer the action.
-Other schemes, including `file:`, are refused. `rex open FILE` is not supported
-by Rex Rune.
+Other schemes, including `file:`, are refused. `rex open FILE` is not built yet
+([#381](https://github.com/shuv1337/rex-rune/issues/381)); it depends on opening
+files, which is
+[agreed in principle only](parity-rules.md#agreed-in-principle-only) and waits
+for its own security review.
 
 Requests not acted on within five seconds are discarded, including time buffered
 during a busy connection step (counted conservatively from that step's start).

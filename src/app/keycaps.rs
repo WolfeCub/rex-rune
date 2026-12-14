@@ -33,6 +33,7 @@ pub(super) struct Key {
     pub generation: u64,
     pub revision: u64,
     pub resolved: u64,
+    pub layer: super::home::Layer,
     pub snapshot: usize,
 }
 
@@ -63,10 +64,10 @@ impl Cache {
     pub(super) fn new(
         key: Key,
         map: &Resolved,
-        server: &[rexrs::api::client::InspectResponseAction],
+        scope: actions::Scope<'_>,
         snapshot: Option<Arc<Snapshot>>,
     ) -> Self {
-        let effective = actions::effective_indices(map, server);
+        let effective = actions::effective_indices_in(map, scope);
         let mut by_action: HashMap<String, Vec<Hint>> = HashMap::new();
         // Direct spellings outrank a compatibility alias, as `shortcut_chords` always did:
         // build every direct hint first, then every alias hint.

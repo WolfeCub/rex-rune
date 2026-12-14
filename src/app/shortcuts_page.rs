@@ -1,7 +1,7 @@
 //! Settings → Shortcuts: one row for every action, bound or not, and a filter that takes a
 //! name or a key.
 //!
-//! - [`rows`] reads the effective keymap into rows: every registered action (an action with
+//! - [`rows_in`] reads the effective keymap into rows: every registered action (an action with
 //!   a direction is a row a direction), then what the host's server offers. A row carries
 //!   every binding that runs it, in the order keys are tried, and says in words where a
 //!   binding comes from and which other action its key was also given to.
@@ -16,16 +16,20 @@ use super::{
     panel::Intent,
     recorder::{self, Recorder},
     settings_kit::{
-        ChipTone, INSET, card, footnote, page as stack, row_frame, section, state_chip, words,
+        ChipTone, INSET, card, footnote, page as stack, row_frame, section, setting, state_chip,
+        words,
     },
     settings_view::SHORTCUT_CATEGORIES,
     theme::*,
     workspace::Workspace,
 };
-use rex_rune::keymap::{Chord, Key as BoundKey, RECORDED, Resolved};
+use rex_rune::keymap::{
+    Chord, Key as BoundKey, RECORDED, Resolved,
+    chain::{self, Origin},
+};
 use rexrs::api::client::{Binding, InspectResponseAction, Removal};
 use rune::{El, Key, KeyEvent, Tx, col, row, text};
-use rune_kit::TextInput;
+use rune_kit::{Switch, TextInput};
 use serde_json::{Value, json};
 
 /// The filter's field and the space under it, above the page's scroll region.
@@ -40,6 +44,20 @@ const HERE: &str = "Recorded here";
 const HELP: &str = "Press a row’s keys to replace or remove them, or Record shortcut to give it some. Filter by a name or a key, such as ctrl+k.";
 const HELP_COMMAND: &str = "Press a row’s keys to replace or remove them, or Record shortcut to give it some. Filter by a name or a key, such as cmd+k.";
 const LAYERS: &str = "Shortcuts recorded here override shortcuts.json, which overrides the host's Rex configuration and the built-in defaults. Keys in a named mode apply only while that mode is active; within each mode, bindings are listed in priority order.";
+/// The same, while this computer's config is layered over other hosts' sessions.
+const LAYERS_HOME: &str = "Shortcuts recorded here override shortcuts.json, which overrides this computer's Rex config, which overrides the host's Rex config and the built-in defaults. Keys in a named mode apply only while that mode is active; within each mode, bindings are listed in priority order.";
+const HOME_HELP: &str = "Its shortcuts and key modes also apply to sessions on other hosts. A host's own config adds what they leave free.";
+/// How a binding of this computer's config is named, on a row for another host's session.
+const THIS_COMPUTER: &str = "This computer's Rex config";
+
+/// Whose configs a layered keymap's bindings come from, for the rows' notes.
+#[derive(Clone, Copy)]
+pub struct Origins<'a> {
+    /// The name of the host that owns the session.
+    pub host: &'a str,
+    /// Where that host's config defined each of its bindings, under a merged map.
+    pub chain: Option<&'a chain::Chain>,
+}
 
 /// One action on the page.
 #[derive(Clone, Debug, PartialEq)]
@@ -138,13 +156,13 @@ struct Bound<'a> {
 
 /// The keymap's readable, runnable bindings in try order. Those nothing has taken are
 /// `actions::effective`.
-fn bound<'a>(map: &'a Resolved, server: &[InspectResponseAction]) -> Vec<Bound<'a>> {
+fn bound<'a>(map: &'a Resolved, scope: actions::Scope<'_>) -> Vec<Bound<'a>> {
     let mut list: Vec<Bound<'a>> = Vec::new();
     for candidate in &map.bindings {
         let Some(chords) = candidate.chords.as_deref() else {
             continue;
         };
-        if matches!(actions::classify(&candidate.binding, server), Kind::Skip) {
+        if matches!(actions::classify_in(&candidate.binding, scope), Kind::Skip) {
             continue;
         }
         let taken_by = list.iter().position(|higher| {
@@ -389,15 +407,26 @@ fn server_plans(
     plans
 }
 
-/// Where a binding comes from, for one that is not a Linux default.
-fn source(binding: &Binding) -> Option<&str> {
-    match binding.source.as_deref() {
-        Some("linux") => None,
-        Some("settings") => Some("shortcuts.json"),
-        Some(RECORDED) => Some(HERE),
-        Some(source) => Some(source),
-        None => Some("Server"),
-    }
+/// Where a binding comes from, for one that is not a Linux default. Under a layered keymap
+/// (`origins`) a config binding says whose config it is: this computer's or the host's.
+fn source(binding: &Binding, origins: Option<Origins<'_>>) -> Option<String> {
+    let source = binding.source.as_deref();
+    Some(match (source, origins) {
+        (Some("linux"), _) => return None,
+        (Some("settings"), _) => "shortcuts.json".into(),
+        (Some(RECORDED), _) => HERE.into(),
+        (_, Some(origins)) if chain::origin(source) == Origin::Host => {
+            let file = origins.chain.and_then(|chain| chain.source(binding));
+            match file {
+                Some(file) => format!("{}'s Rex config, {file}", origins.host),
+                None => format!("{}'s Rex config", origins.host),
+            }
+        }
+        (Some(file), Some(_)) => format!("{THIS_COMPUTER}, {file}"),
+        (None, Some(origins)) => format!("{}'s Rex config", origins.host),
+        (Some(source), None) => source.into(),
+        (None, None) => "Server".into(),
+    })
 }
 
 /// Whether binding `index` is the numpad's key for a binding in `live` on the main block:
@@ -424,15 +453,28 @@ fn numpad_twin(index: usize, live: &[usize], bound: &[Bound<'_>]) -> bool {
     })
 }
 
-/// Every row of the page for `map`, the keymap in effect. `server` is what the host's
-/// server can run, and `offered` those of its actions that are listed even while unbound,
-/// by name and title.
+/// [`rows_in`] for a host's own keymap, where every server action is that host's.
+#[cfg(test)]
 pub fn rows(
     map: &Resolved,
     server: &[InspectResponseAction],
     offered: &[(String, String)],
 ) -> Vec<Row> {
-    let bound = bound(map, server);
+    rows_in(map, actions::Scope::own(server), offered, None)
+}
+
+/// Every row of the page for `map`, the keymap in effect, which may layer this computer's
+/// config over the session's host's: `origins` then names whose config a binding comes
+/// from. `scope` is what each server can run, and `offered` the host's actions that are
+/// listed even while unbound, by name and title.
+pub fn rows_in(
+    map: &Resolved,
+    scope: actions::Scope<'_>,
+    offered: &[(String, String)],
+    origins: Option<Origins<'_>>,
+) -> Vec<Row> {
+    let server = scope.host;
+    let bound = bound(map, scope);
     // The bindings of each row, rows in the order their first binding is tried.
     let mut groups: Vec<(Identity, Vec<usize>)> = Vec::new();
     for (index, found) in bound.iter().enumerate() {
@@ -478,17 +520,19 @@ pub fn rows(
                     notes.push(words);
                 }
             };
-            let sources: Vec<(usize, &str)> = shown
+            let sources: Vec<(usize, String)> = shown
                 .iter()
-                .filter_map(|&index| Some((index, source(bound[index].binding)?)))
+                .filter_map(|&index| Some((index, source(bound[index].binding, origins)?)))
                 .collect();
             let one_source = sources.len() == shown.len()
                 && sources.windows(2).all(|pair| pair[0].1 == pair[1].1);
             for (index, source) in &sources {
                 note(if one_source {
-                    (*source).to_owned()
-                } else if *source == HERE {
+                    source.clone()
+                } else if source == HERE {
                     format!("{} recorded here", keys_of(*index))
+                } else if let Some(file) = source.strip_prefix(THIS_COMPUTER) {
+                    format!("{} from this computer's Rex config{file}", keys_of(*index))
                 } else {
                     format!("{} from {source}", keys_of(*index))
                 });
@@ -763,9 +807,14 @@ impl Workspace {
     }
 
     fn keymap_rows(&self) -> Vec<Row> {
-        let Some(snapshot) = self.keymap_snapshot() else {
-            return rows(self.effective_keymap(), &[], &[]);
-        };
+        let effective = self.keymap_for(self.active);
+        let origins = effective.scope.home.map(|_| Origins {
+            host: &self.settings.hosts[self.active].label,
+            chain: effective.chain,
+        });
+        if self.keymap_snapshot().is_none() {
+            return rows_in(effective.resolved, effective.scope, &[], origins);
+        }
         // What Commands lists under Server actions: the host's titled actions that need
         // no arguments.
         let offered: Vec<(String, String)> = self
@@ -776,7 +825,7 @@ impl Workspace {
                 _ => None,
             })
             .collect();
-        rows(self.effective_keymap(), &snapshot.reply.actions, &offered)
+        rows_in(effective.resolved, effective.scope, &offered, origins)
     }
 
     fn clear_shortcut_filter(&mut self, tx: &mut Tx) {
@@ -927,8 +976,8 @@ fn row_el(found: &Row, recording: Option<&(Recorder, recorder::Verdict)>, narrow
 
 /// The keymap's problems and the files it is read from, under the rows.
 fn problems_and_files(s: &Workspace, sections: &mut Vec<El>) {
-    let diagnostics = &s.effective_keymap().diagnostics;
-    if !diagnostics.is_empty() || s.model().keymap_error.is_some() {
+    let problems = s.keymap_problems();
+    if !problems.is_empty() || s.model().keymap_error.is_some() {
         let problem = |words: String| {
             text(words)
                 .font(ui(11.5))
@@ -941,20 +990,14 @@ fn problems_and_files(s: &Workspace, sections: &mut Vec<El>) {
         if let Some(error) = &s.model().keymap_error {
             rows.push(row_frame(false).child(problem(error.clone())));
         }
-        for (index, found) in diagnostics.iter().enumerate() {
+        for (index, found) in problems.into_iter().enumerate() {
             rows.push(
-                row_frame(false).child(
-                    problem(format!(
-                        "{}: {}",
-                        found.source.as_deref().unwrap_or("keymap"),
-                        found.message
-                    ))
-                    .key(format!("shortcut-problem-{index}")),
-                ),
+                row_frame(false).child(problem(found).key(format!("shortcut-problem-{index}"))),
             );
         }
         sections.push(section("Problems", [card(rows)]));
     }
+    sections.push(config_section(s));
     // Review fix from the preserved page: labelled, single-line paths, never a tall
     // paragraph of directories. The whole path remains selectable and in its tooltip.
     let file = |label: &str, key: &str, path: String, missing: Option<&str>| {
@@ -1005,12 +1048,41 @@ fn problems_and_files(s: &Workspace, sections: &mut Vec<El>) {
         "Files",
         [
             card(files),
-            footnote(LAYERS).key("shortcuts-layers"),
+            footnote(if s.settings.local_rex_config && s.home_index().is_some() {
+                LAYERS_HOME
+            } else {
+                LAYERS
+            })
+            .key("shortcuts-layers"),
             footnote(
                 "Edit shortcuts.json, then return to Rex to reload. Recorded shortcuts are saved in workspace.json, never in shortcuts.json. Escape cancels a sequence. An active key mode may block otherwise unbound keys.",
             ),
         ],
     ));
+}
+
+/// The one switch for this computer's Rex config (#379), the page's only row in Settings
+/// search. With no home host, or one whose server is not running, it is disabled and its
+/// helper says why; the saved choice is kept.
+pub fn config_section(s: &Workspace) -> El {
+    let unavailable = s.home_unavailable();
+    let help = unavailable.map_or(HOME_HELP, |why| why.reason());
+    section(
+        "Rex config",
+        [card([setting(
+            super::home::SWITCH,
+            help,
+            Switch::new(s.settings.local_rex_config && unavailable.is_none())
+                .flat()
+                .label(super::home::SWITCH)
+                .hide_label()
+                .disabled(unavailable.is_some())
+                .on_toggle(|s: &mut Workspace| s.set_local_rex_config(!s.settings.local_rex_config))
+                .build(palette().kit())
+                .append_control_description(help)
+                .key("local-rex-config"),
+        )])],
+    )
 }
 
 /// The page under the filter: every row under its heading, or what the filter leaves.

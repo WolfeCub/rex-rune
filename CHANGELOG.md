@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- Shortcuts, unbindings and key modes from this computer's Rex config now apply to sessions on other hosts, as they do in Rex for Mac and Windows. A host's own config still applies to its sessions and adds whatever your config leaves free; when both bind a key, yours wins. This needs a Rex server running on this computer that Rex Rune is already connected to, and Rex Rune never starts one. Custom actions (`rex.action`) and Lua functions from this computer's config do not run for sessions on other hosts yet: their keys are skipped there and Settings → Shortcuts says so. If you run a local server with an `init.lua`, its keys start working in remote sessions after this update; turn that off with **Use this computer's Rex config in every session** in Settings → Shortcuts. Thanks to [@AnirudhKonduru](https://github.com/AnirudhKonduru) for the report ([#379](https://github.com/shuv1337/rex-rune/issues/379)).
+
 ### Changed
 
 - Rune advances 89 commits from `1830f3f9` to `8de8c1c3`. While a window is covered, Rune sends routine changes to active screen readers at most once a second without redrawing the window ([#6957](https://github.com/anomalyco/rune/pull/6957)). On X11, new windows request keyboard focus when they appear ([#6970](https://github.com/anomalyco/rune/pull/6970)). On Macs, Rune restores smooth motion when a 120 Hz ProMotion display gets stuck at a lower frame rate ([#6852](https://github.com/anomalyco/rune/pull/6852)).

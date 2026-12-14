@@ -394,7 +394,27 @@ async fn reload_config_writes_todays_frame_once_and_reports_each_outcome() {
         reply(&mut ws, &request, 2, json!({})).await;
         let now = raw(&mut ws).await;
         assert_eq!(without_id(&now), without_id(&before));
-        reply(&mut ws, &serde_json::from_str(&now).unwrap(), 3, json!({})).await;
+        reply(
+            &mut ws,
+            &serde_json::from_str(&now).unwrap(),
+            3,
+            json!({"generation": 2, "diagnostics": []}),
+        )
+        .await;
+        // A config with mistakes still answers with success, saying what it found.
+        let problems = next(&mut ws).await;
+        assert_eq!(problems["method"], "server.config_reload");
+        reply(
+            &mut ws,
+            &problems,
+            4,
+            json!({"generation": 3, "diagnostics": [
+                {"severity": "warning", "source": "init.lua:9", "message": "unused mode"},
+                {"severity": "error", "source": "init.lua:3", "message": "unexpected symbol"},
+                {"severity": "error", "message": "rex.bind needs keys"},
+            ]}),
+        )
+        .await;
         // Refused: answered, and the stale one after it never arrives.
         let refused = next(&mut ws).await;
         assert_eq!(refused["method"], "server.config_reload");
@@ -406,7 +426,7 @@ async fn reload_config_writes_todays_frame_once_and_reports_each_outcome() {
         .await;
         let barrier = next(&mut ws).await;
         assert_eq!(barrier["method"], "test.barrier", "no retry, no stale send");
-        reply(&mut ws, &barrier, 4, json!({})).await;
+        reply(&mut ws, &barrier, 5, json!({})).await;
         // The connection drops before the reply.
         let lost = next(&mut ws).await;
         assert_eq!(lost["method"], "server.config_reload");
@@ -422,7 +442,13 @@ async fn reload_config_writes_todays_frame_once_and_reports_each_outcome() {
     let host = HostConnection::spawn(endpoint, None, None, None, false, None);
     connected(&host).await;
     let epoch = host.model.lock().unwrap().connection_epoch;
-    let outcome = |host: &HostConnection| host.model.lock().unwrap().config_reload.take();
+    let outcomes =
+        |host: &HostConnection| std::mem::take(&mut host.model.lock().unwrap().config_reloads);
+    let reloaded = |errors: &[&str], warnings: &[&str], count| ConfigReload::Reloaded {
+        errors: errors.iter().map(|e| (*e).to_owned()).collect(),
+        warnings: warnings.iter().map(|e| (*e).to_owned()).collect(),
+        count,
+    };
     host.commands
         .send(HostCommand::Request {
             method: "server.config_reload".into(),
@@ -432,14 +458,27 @@ async fn reload_config_writes_todays_frame_once_and_reports_each_outcome() {
     host.commands
         .send(HostCommand::ReloadConfig { epoch })
         .unwrap();
-    until(&host, |m| m.config_reload.is_some()).await;
-    assert_eq!(outcome(&host), Some(ConfigReload::Reloaded));
+    until(&host, |m| !m.config_reloads.is_empty()).await;
+    assert_eq!(outcomes(&host), [reloaded(&[], &[], 0)]);
 
     host.commands
         .send(HostCommand::ReloadConfig { epoch })
         .unwrap();
-    until(&host, |m| m.config_reload.is_some()).await;
-    let Some(ConfigReload::Refused(why)) = outcome(&host) else {
+    until(&host, |m| !m.config_reloads.is_empty()).await;
+    assert_eq!(
+        outcomes(&host),
+        [reloaded(
+            &["init.lua:3: unexpected symbol", "rex.bind needs keys"],
+            &["init.lua:9: unused mode"],
+            3
+        )]
+    );
+
+    host.commands
+        .send(HostCommand::ReloadConfig { epoch })
+        .unwrap();
+    until(&host, |m| !m.config_reloads.is_empty()).await;
+    let [ConfigReload::Refused(why)] = &outcomes(&host)[..] else {
         panic!("a refusal");
     };
     assert!(why.contains("reload is local only"), "{why}");
@@ -451,8 +490,8 @@ async fn reload_config_writes_todays_frame_once_and_reports_each_outcome() {
     host.commands
         .send(HostCommand::ReloadConfig { epoch: epoch + 99 })
         .unwrap();
-    until(&host, |m| m.config_reload.is_some()).await;
-    assert_eq!(outcome(&host), Some(ConfigReload::NotSent));
+    until(&host, |m| !m.config_reloads.is_empty()).await;
+    assert_eq!(outcomes(&host), [ConfigReload::NotSent]);
     host.commands
         .send(HostCommand::Request {
             method: "test.barrier".into(),
@@ -460,18 +499,23 @@ async fn reload_config_writes_todays_frame_once_and_reports_each_outcome() {
         })
         .unwrap();
 
+    // Two in a row before the UI looks: the first is lost with the connection, the second
+    // is not sent, and both are kept, in order.
     host.commands
         .send(HostCommand::ReloadConfig { epoch })
         .unwrap();
-    until(&host, |m| m.config_reload.is_some()).await;
-    assert_eq!(outcome(&host), Some(ConfigReload::Lost));
-    // Asked while the connection is down, or on the old one once it is back: not sent.
     host.commands
         .send(HostCommand::ReloadConfig { epoch })
         .unwrap();
-    until(&host, |m| m.config_reload.is_some()).await;
-    assert_eq!(outcome(&host), Some(ConfigReload::NotSent));
+    until(&host, |m| m.config_reloads.len() == 2).await;
+    assert_eq!(outcomes(&host), [ConfigReload::Lost, ConfigReload::NotSent]);
+    assert_eq!(
+        host.model.lock().unwrap().notice,
+        None,
+        "the lost reload is said once, by its outcome"
+    );
     until(&host, |m| m.connected && m.connection_epoch == epoch + 1).await;
+    assert_eq!(host.model.lock().unwrap().notice, None);
     drop(host);
     tokio::time::timeout(Duration::from_secs(5), server)
         .await

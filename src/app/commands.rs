@@ -205,10 +205,8 @@ pub enum Run {
     /// A named action of this computer's Rex config, run on this computer's server for the
     /// session and pane on screen, which are on another host.
     HomeAction(String),
-    /// Reload this computer's server's Rex config, whichever host is on screen.
-    ReloadHomeConfig,
-    /// Copy the config file path this computer's server reported.
-    CopyHomeConfigPath,
+    /// Reload config or Copy config file path, on the server the row names.
+    Config(super::rex_config::ConfigRow),
 }
 
 impl Run {
@@ -239,16 +237,7 @@ impl Run {
                 );
             }
             Run::HomeAction(name) => s.run_home_action(name, None, "palette"),
-            // This computer's server is the saved host on this user's own socket, whatever
-            // is on screen now; with none saved there is nothing to act on.
-            Run::ReloadHomeConfig => match s.home_index() {
-                Some(home) => s.reload_rex_config(home),
-                None => s.notify(super::home::Unavailable::NoHost.reason()),
-            },
-            Run::CopyHomeConfigPath => match s.home_index() {
-                Some(home) => s.copy_rex_config_path(home, tx),
-                None => s.notify(super::home::Unavailable::NoHost.reason()),
-            },
+            Run::Config(row) => s.run_config_row(row, tx),
         }
     }
 }
@@ -262,6 +251,9 @@ pub struct Command {
     pub keywords: Cow<'static, str>,
     /// A disabled row's explanation is displayed, not searched as a shortcut.
     blocked_reason: Option<Cow<'static, str>>,
+    /// The server and connection a row that names one acts on: part of its identity in
+    /// the list, so a highlight never moves to another server's row of the same id.
+    owner: Option<(super::workspace::HostId, u64)>,
     pub entry: Entry,
 }
 
@@ -304,6 +296,7 @@ impl Command {
             group,
             keywords: Cow::Borrowed(""),
             blocked_reason: None,
+            owner: None,
             entry,
         }
     }
@@ -335,6 +328,20 @@ impl Command {
         self.entry.danger = true;
         self.entry.section = LAST;
         self
+    }
+
+    /// The row acts on `row`'s server, on the connection it names.
+    fn owned_by(mut self, row: &super::rex_config::ConfigRow) -> Self {
+        self.owner = Some((row.host, row.epoch));
+        self
+    }
+
+    /// The row's identity in the list: its id, and the server it acts on if it names one.
+    fn entry_id(&self) -> Cow<'static, str> {
+        match self.owner {
+            Some((host, epoch)) => Cow::Owned(format!("{}@{}:{epoch}", self.id, host.0)),
+            None => self.id.clone(),
+        }
     }
 
     fn keywords(mut self, keywords: &'static str) -> Self {
@@ -1491,21 +1498,28 @@ impl Workspace {
     /// Reload config and Copy config file path, each naming whose config it acts on: the
     /// host on screen's, and this computer's while its config is to be layered here (#379).
     fn config_commands(&self) -> Vec<Command> {
+        use super::rex_config::Verb;
         use Group::App as G;
+        let row = |id: &'static str, label: String, verb, index, home| {
+            let row = self.config_row(verb, index, home);
+            Command::new(id, G, label, Intent::Command(Run::Config(row.clone()))).owned_by(&row)
+        };
         let owner = self.config_owner(self.active);
         let mut rows = vec![
-            Command::action(
+            row(
                 "app.config_reload",
-                G,
                 format!("Reload {owner} Rex config"),
-                "client.config.reload",
+                Verb::Reload,
+                self.active,
+                false,
             )
             .keywords("reload config init.lua lua"),
-            Command::action(
+            row(
                 "app.config_path",
-                G,
                 format!("Copy {owner} config file path"),
-                "client.config.copy_path",
+                Verb::CopyPath,
+                self.active,
+                false,
             )
             .keywords("copy config path init.lua clipboard"),
         ];
@@ -1515,19 +1529,21 @@ impl Workspace {
         let running = self.hosts[home].model.connected;
         let not_running = "This computer's Rex server is not running";
         rows.extend([
-            Command::new(
+            row(
                 "app.config_reload_home",
-                G,
-                "Reload this computer's Rex config",
-                Intent::Command(Run::ReloadHomeConfig),
+                "Reload this computer's Rex config".into(),
+                Verb::Reload,
+                home,
+                true,
             )
             .blocked_by((!running).then_some(not_running))
             .keywords("reload config init.lua lua local"),
-            Command::new(
+            row(
                 "app.config_path_home",
-                G,
-                "Copy this computer's config file path",
-                Intent::Command(Run::CopyHomeConfigPath),
+                "Copy this computer's config file path".into(),
+                Verb::CopyPath,
+                home,
+                true,
             )
             .blocked_by(match self.reported_config_path(home) {
                 Some(_) => None,
@@ -1714,7 +1730,7 @@ impl Workspace {
                 .map(|mut command| {
                     (command.entry.group, command.entry.group_name) =
                         self.group_heading(command.group);
-                    command.entry.id = Some(command.id);
+                    command.entry.id = Some(command.entry_id());
                     command.entry
                 })
                 .collect();
@@ -1724,7 +1740,7 @@ impl Workspace {
             .filter_map(|mut command| {
                 let (rank, highlights) = command.rank(&query)?;
                 command.entry.group = "Commands".into();
-                command.entry.id = Some(command.id);
+                command.entry.id = Some(command.entry_id());
                 command.entry.highlights = highlights;
                 Some((rank, command.entry))
             })

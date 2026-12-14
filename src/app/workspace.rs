@@ -833,7 +833,7 @@ impl Workspace {
         let activity_selection = self.activity_selection();
         let id = self.hosts[index].id;
         let old_session = self.hosts[index].model.selected.clone();
-        let config_reload;
+        let config_reloads;
         let (
             mut model,
             notices,
@@ -868,7 +868,7 @@ impl Workspace {
             let shared_writes = std::mem::take(&mut shared.shared_writes);
             let view_fetches = std::mem::take(&mut shared.view_fetches);
             let session_close_checks = std::mem::take(&mut shared.session_close_checks);
-            config_reload = shared.config_reload.take();
+            config_reloads = std::mem::take(&mut shared.config_reloads);
             let mut cloned = shared.clone();
             cloned.prompt_events.clear();
             (
@@ -884,7 +884,7 @@ impl Workspace {
                 session_close_checks,
             )
         };
-        if let Some(outcome) = config_reload {
+        for outcome in config_reloads {
             self.config_reload_ended(index, outcome);
         }
         let (slot_changed, slot_focus) = self.sync_slot_model(index, &mut model);

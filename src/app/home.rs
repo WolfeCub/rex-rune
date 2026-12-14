@@ -264,6 +264,15 @@ impl Workspace {
         index(&self.settings, &self.home)
     }
 
+    /// Whether hosts `a` and `b` said they run as the same machine and account, so their
+    /// servers read the same config files.
+    pub(super) fn same_machine(&self, a: usize, b: usize) -> bool {
+        let (Some(a), Some(b)) = (self.hosts.get(a), self.hosts.get(b)) else {
+            return false;
+        };
+        machine(a).is_some_and(|id| machine(b) == Some(id))
+    }
+
     /// Why this computer's config cannot be applied now, whatever the switch says.
     pub fn home_unavailable(&self) -> Option<Unavailable> {
         let Some(index) = self.home_index() else {

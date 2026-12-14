@@ -54,8 +54,15 @@ def required_assets(tag, base):
     return names | {'SHA256SUMS', 'SHA256SUMS.minisig'}
 
 
+def rpm_assets(tag, base):
+    # 0.20.1 was the last release without RPMs.
+    if base == 'rex-rune-bin' and version(tag) > (0, 20, 1):
+        return {f'rex-rune-{tag[1:]}-1.{a}.rpm' for a in ARCHES}
+    return set()
+
+
 def release_packages(v, base):
-    """Exactly what a release's SHA256SUMS lists: six files before the rename, eight after."""
+    """Exactly what a release's SHA256SUMS lists for its generation."""
     client = base.removesuffix('-bin')
     expected = {f'{client}-{v}-{a}-linux-gnu.tar.gz' for a in ARCHES}
     expected |= {f'{client}_{v}_{a}.deb' for a in ('amd64', 'arm64')}
@@ -63,7 +70,7 @@ def release_packages(v, base):
     if client != 'rex-linux':
         # The tarballs the 0.7.x updater installs (scripts/package-release.py, bridge).
         expected |= {f'rex-linux-{v}-{a}-linux-gnu.tar.gz' for a in ARCHES}
-    return expected
+    return expected | rpm_assets(f'v{v}', base)
 
 
 def select(releases, exclude, require_tag=None):
@@ -88,8 +95,9 @@ def select(releases, exclude, require_tag=None):
     # eventually instead of blocking every future rebuild. Inside the window it fails.
     selected = []
     for number, tag, names, immutable in candidates[:5]:
-        required = required_assets(tag, package_base(names, tag))
-        if not required <= names or not immutable:
+        base = package_base(names, tag)
+        required = required_assets(tag, base)
+        if not (required | rpm_assets(tag, base)) <= names or not immutable:
             raise ValueError(f'{tag}: incomplete or mutable package release')
         selected.append((number, tag, required))
     if require_tag and require_tag not in [tag for _, tag, _ in selected]:

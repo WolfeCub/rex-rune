@@ -404,6 +404,11 @@ async fn undo_close_round_trip(revision_negotiated: u32) {
     }
     undo(&host);
     until(&host, |m| m.notice.as_deref() == Some("Nothing to reopen")).await;
+    // Each answer is left for the UI: three restores, then the empty history.
+    assert_eq!(
+        host.model.lock().unwrap().undo_outcomes,
+        [true, true, true, false]
+    );
     assert!(host.model.lock().unwrap().connected);
     drop(host);
     tokio::time::timeout(Duration::from_secs(8), server)

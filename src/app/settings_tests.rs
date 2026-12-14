@@ -550,15 +550,32 @@ fn the_undo_close_time_limit_is_searchable_and_saved_only_when_not_a_minute() {
         };
         assert!(texts(&rt).iter().any(|t| t == helper), "{limit:?}");
     }
-    // One sentence under each setting says a close that skipped its question keeps its hold.
-    let footnote = texts(&rt)
-        .into_iter()
-        .find(|t| t.starts_with("Undo close in Commands reopens"))
-        .unwrap();
-    assert!(footnote.contains("held for 10 minutes, whatever this limit"));
-    assert!(footnote.contains("Rex Server API 33 or later (Rex 1.0.2-preview.1 or newer)"));
+    // The limit's footnote names what each server does, and says a close that skipped its
+    // question keeps its hold.
+    let footnote = |rt: &Runtime<Workspace>| {
+        texts(rt)
+            .into_iter()
+            .find(|t| t.starts_with("Undo close in Commands reopens"))
+            .unwrap()
+    };
+    let skipped = "held for 10 minutes, whatever this limit";
+    assert!(footnote(&rt).contains(skipped));
+    assert!(footnote(&rt).contains("Rex Server API 33 or later (Rex 1.0.2-preview.1 or newer)"));
+    assert!(footnote(&rt).contains(
+        "Rex servers on API 20 to 32 hold a close for 1 minute unless this is Off, and earlier \
+         servers cannot undo a close."
+    ));
+    // With If a program is running chosen, its own footnote says the ten minutes, once.
     rt.update(|s, _| s.settings.interface.close_confirm = CloseConfirm::IfProgram);
     settle(&mut rt);
+    assert!(!footnote(&rt).contains(skipped));
+    assert_eq!(
+        texts(&rt)
+            .iter()
+            .filter(|t| t.contains("10 minutes"))
+            .count(),
+        1
+    );
     assert!(
         texts(&rt)
             .iter()

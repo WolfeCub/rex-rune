@@ -409,6 +409,27 @@ fn undo_close_is_offered_with_the_limit_off_only_while_rex_may_still_hold_a_clos
     assert_eq!(closes(&rx), sent(Way::Pane, QUIET));
     assert!(undo(&ws).enabled && asked(&mut ws, &rx));
 
+    // Undone, there is nothing left to undo: the reviewer's sequence. The worker reports
+    // what Rex answered, and the command is unavailable again at once, not ten minutes on.
+    let answer = |ws: &mut Workspace, restored: bool| {
+        let mut model = ws.hosts[0].model.clone();
+        model.undo_outcomes.push(restored);
+        *ws.hosts[0].connection.model.lock().unwrap() = model;
+        ws.sync(0, &mut rune::Tx::default());
+    };
+    answer(&mut ws, true);
+    assert!(!undo(&ws).enabled && !asked(&mut ws, &rx));
+    assert_eq!(undo(&ws).detail, UNDO_CLOSE_OFF);
+    // Two held closes: one undo leaves the other, and an empty history clears whatever
+    // this client still counted.
+    for way in [Way::OtherPanes, Way::OtherTabs] {
+        close(&mut ws, way);
+    }
+    answer(&mut ws, true);
+    assert!(undo(&ws).enabled && asked(&mut ws, &rx));
+    answer(&mut ws, false);
+    assert!(!undo(&ws).enabled && !asked(&mut ws, &rx));
+
     // A close held under an earlier limit keeps its undo after the limit is turned off,
     // until its time is up.
     let (mut ws, rx) = idle(CloseConfirm::Never);
@@ -417,7 +438,7 @@ fn undo_close_is_offered_with_the_limit_off_only_while_rex_may_still_hold_a_clos
     ws.settings.interface.undo_close = UndoClose::Off;
     assert!(undo(&ws).enabled && asked(&mut ws, &rx));
     let id = ws.hosts[0].id;
-    *ws.undo_until.get_mut(&id).unwrap() = std::time::Instant::now();
+    ws.undo_until.get_mut(&id).unwrap().1 = std::time::Instant::now();
     assert!(!undo(&ws).enabled && !asked(&mut ws, &rx));
 
     // An API 20 to 32 server holds any close that is not Off for its own minute.
@@ -425,7 +446,7 @@ fn undo_close_is_offered_with_the_limit_off_only_while_rex_may_still_hold_a_clos
     ws.hosts[0].model.protocol.api_revision = Some(21);
     ws.settings.interface.undo_close = UndoClose::Seconds30;
     close(&mut ws, Way::Pane);
-    let held = ws.undo_until[&ws.hosts[0].id] - std::time::Instant::now();
+    let held = ws.undo_until[&ws.hosts[0].id].1 - std::time::Instant::now();
     assert!((55..=60).contains(&held.as_secs()), "{held:?}");
     rx.drain();
 

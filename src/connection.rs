@@ -697,6 +697,9 @@ pub struct HostModel {
     pub notices: Vec<DesktopNotice>,
     /// Bells not yet taken by the UI, as (session, block).
     pub bells: Vec<(String, String)>,
+    /// What Rex answered each Undo close, not yet taken by the UI: true for a close it
+    /// restored, false for an empty history.
+    pub undo_outcomes: Vec<bool>,
     /// Latest terminal-initiated copy, consumed once by the foreground UI.
     pub clipboard: Option<clipboard::ClipboardCopy>,
     #[doc(hidden)]
@@ -1005,7 +1008,7 @@ impl LayoutDrop {
 
 /// Marks a human close as undoable in the form the negotiated revision reads, held for
 /// `secs` (or [`DEFAULT_UNDO_CLOSE_SECS`]) where the revision lets the client say. Zero
-/// seconds is Undo Close turned off: neither field is sent on any revision, so the server
+/// seconds is the Undo Close time limit turned Off: neither field is sent on any revision, so the server
 /// ends the programs at once.
 fn mark_close_undoable(revision: u32, secs: Option<u32>, payload: &mut Value) {
     let Some(object) = payload.as_object_mut() else {
@@ -4647,7 +4650,10 @@ async fn undo_close(
                     Some(rexrs::Error::Api(rexrs::ApiError::NotFound { .. }))
                 ) =>
             {
-                shared.update(|m| m.notice = Some("Nothing to reopen".into()));
+                shared.update(|m| {
+                    m.notice = Some("Nothing to reopen".into());
+                    m.undo_outcomes.push(false);
+                });
                 return Ok(());
             }
             result => result?,
@@ -4676,6 +4682,7 @@ async fn undo_close(
             m.background_views.remove(id);
             m.selected = Some(id.into());
             m.notice = None;
+            m.undo_outcomes.push(true);
             // The restored tab, or the tab of a restored pane, is the one to show.
             if let Some(window) = window {
                 m.choose_tab(id, window);

@@ -54,8 +54,11 @@ const IF_PROGRAM_CLOSE_FOOTNOTE: &str = "If a program is running is a best-effor
      too old to hold a close that long.";
 const UNDO_CLOSE_FOOTNOTE: &str = "Undo close in Commands reopens the last close while Rex still \
      holds it. Choosing the time needs Rex Server API 33 or later (Rex 1.0.2-preview.1 or \
-     newer): an older server holds a close for 1 minute unless this is Off. A close that skipped its question under If \
-     a program is running is held for 10 minutes, whatever this limit.";
+     newer). Rex servers on API 20 to 32 hold a close for 1 minute unless this is Off, and \
+     earlier servers cannot undo a close.";
+/// Said under the limit unless the footnote above it already says so.
+const SKIPPED_CLOSE_SENTENCE: &str = " A close that skipped its question under If a program is \
+     running is held for 10 minutes, whatever this limit.";
 
 fn pane_switch(
     key: &str,
@@ -518,7 +521,15 @@ fn interface(s: &Workspace) -> El {
                 (s.settings.interface.close_confirm == CloseConfirm::IfProgram)
                     .then(|| footnote(IF_PROGRAM_CLOSE_FOOTNOTE).key("close-confirm-footnote")),
             )
-            .chain([footnote(UNDO_CLOSE_FOOTNOTE).key("undo-close-footnote")]),
+            .chain([footnote(
+                // The footnote above already says how long a skipped question is held.
+                if s.settings.interface.close_confirm == CloseConfirm::IfProgram {
+                    UNDO_CLOSE_FOOTNOTE.to_owned()
+                } else {
+                    format!("{UNDO_CLOSE_FOOTNOTE}{SKIPPED_CLOSE_SENTENCE}")
+                },
+            )
+            .key("undo-close-footnote")]),
         ),
         section(
             "Downloads",

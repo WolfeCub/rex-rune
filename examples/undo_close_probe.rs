@@ -92,7 +92,10 @@ fn undo(host: &HostConnection) -> Result<()> {
 /// leaves nothing to undo.
 fn time_limit(host: &HostConnection, sid: &str, anchor: &str, revision: u32) -> Result<()> {
     let layout = shell_layout(Some("/bin/sh"), None);
-    let folder = std::env::temp_dir();
+    // A folder of this run's own, removed when the check ends, however it ends.
+    let folder = tempfile::Builder::new()
+        .prefix("rex-undo-close-limit-")
+        .tempdir()?;
     let mut anchor = anchor.to_owned();
     for (limit, name) in [(30, "30 seconds"), (0, "Off")] {
         request(
@@ -106,7 +109,7 @@ fn time_limit(host: &HostConnection, sid: &str, anchor: &str, revision: u32) -> 
         })?;
         let (_, term) = focused(host)?;
         // The shell says when it ends: at once with the limit Off, else when its hold is up.
-        let ended = folder.join(format!("ended-{limit}"));
+        let ended = folder.path().join(format!("ended-{limit}"));
         shell(
             &term,
             &format!(

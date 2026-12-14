@@ -1177,7 +1177,14 @@ pub fn tab_index(args: &Value, count: usize) -> Option<usize> {
 pub enum Kind {
     Local(&'static Spec),
     Forward,
-    Server { repeats: bool },
+    Server {
+        repeats: bool,
+    },
+    /// A custom action of this computer's config, for a session on another host: run on
+    /// this computer's server for that session (#379).
+    Home {
+        repeats: bool,
+    },
     Skip,
 }
 /// Whose named actions a binding can mean, for the session on screen.
@@ -1202,8 +1209,6 @@ impl<'a> Scope<'a> {
 pub enum Unreachable {
     /// A Lua function: `client.key` reaches only the server that owns the session.
     Function,
-    /// A custom action of this computer's config.
-    Action,
 }
 
 /// The server action `name` in `actions`, when a key can run it.
@@ -1221,27 +1226,39 @@ fn server_action<'a>(
 /// gets the key, and it is never sent to the wrong server.
 pub fn unreachable(binding: &rexrs::api::client::Binding, scope: Scope<'_>) -> Option<Unreachable> {
     use rex_rune::keymap::chain::{Origin, origin};
+    scope.home?;
+    (binding.action == "client.key.forward" && origin(binding.source.as_deref()) == Origin::Home)
+        .then_some(Unreachable::Function)
+}
+
+/// This computer's custom action `binding` names, while its config is layered over a
+/// session on another host. A name the client itself bound means this computer's action
+/// first. The host's own bindings never do, even when this computer defines an action of
+/// the same name.
+pub fn home_action<'a>(
+    binding: &rexrs::api::client::Binding,
+    scope: Scope<'a>,
+) -> Option<&'a rexrs::api::client::InspectResponseAction> {
+    use rex_rune::keymap::chain::{Origin, origin};
     let home = scope.home?;
-    let origin = origin(binding.source.as_deref());
-    if binding.action == "client.key.forward" {
-        return (origin == Origin::Home).then_some(Unreachable::Function);
+    if origin(binding.source.as_deref()) == Origin::Host || find(&binding.action).is_some() {
+        return None;
     }
-    // A name the client itself bound means this computer's action first. The host's own
-    // bindings never do, even when this computer defines an action of the same name.
-    (origin != Origin::Host
-        && find(&binding.action).is_none()
-        && server_action(home, &binding.action)
-            .is_some_and(|action| action.kind.as_deref() == Some("lua")))
-    .then_some(Unreachable::Action)
+    server_action(home, &binding.action).filter(|action| action.kind.as_deref() == Some("lua"))
 }
 
 /// What a binding runs, for the keymap in effect, which may layer this computer's config
-/// over the session's host's. A server action always runs on the session's host: a block
-/// action belongs to the block's server whoever bound it, and a custom action of this
-/// computer's config cannot run for a session on another host yet, so it is skipped there.
+/// over the session's host's. A block action belongs to the block's server whoever bound
+/// it; a custom action of this computer's config runs on this computer's server for the
+/// session on screen, and every other server action on the session's host.
 pub fn classify_in(binding: &rexrs::api::client::Binding, scope: Scope<'_>) -> Kind {
     if unreachable(binding, scope).is_some() {
         return Kind::Skip;
+    }
+    if let Some(action) = home_action(binding, scope) {
+        return Kind::Home {
+            repeats: action.repeats.unwrap_or(false),
+        };
     }
     if binding.action == "client.key.forward" {
         return Kind::Forward;

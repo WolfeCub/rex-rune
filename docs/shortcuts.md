@@ -274,14 +274,50 @@ What runs where, for a session on another host:
 | A client action (`client.tab.new`, `pane.split`, `client.mode.enter`…), from either config | Runs in Rex Rune, on the session on screen |
 | The host's own custom action or Lua function | Sent to the host, as before |
 | A block action (`com.superlogical.terminal.reset`…), from either config | Sent to the host that owns the block |
-| A custom action (`rex.action`) of this computer's config | Skipped: it cannot run for a session on another host yet. The key goes to the next binding on it, or to the terminal |
-| A Lua function bound in this computer's config | Skipped the same way: Rex's `client.key` only reaches the server that owns the session |
+| A custom action (`rex.action`) of this computer's config | Runs on this computer's server for the session on screen, as below |
+| A Lua function bound in this computer's config | Skipped: Rex's `client.key` only reaches the server that owns the session, so the key goes to the next binding on it, or to the terminal. Define it with `rex.action` and bind the action's name instead |
 
-Settings → Shortcuts lists each skipped kind once under Problems, and its rows say
-which config a binding comes from ("This computer's Rex config, init.lua:12",
+Settings → Shortcuts lists the skipped Lua functions once under Problems, and its rows
+say which config a binding comes from ("This computer's Rex config, init.lua:12",
 "devbox's Rex config, keys.lua:3"). A host's binding is never treated as this
-computer's, whatever the host reports as its source. Remote control and its per-host
-consent are unchanged.
+computer's, whatever the host reports as its source, so a host's config can never run
+one of this computer's actions. Remote control and its per-host consent are unchanged:
+no request from another client can start one either.
+
+#### This computer's actions in a session on another host
+
+A custom action of this computer's config runs for a session on another host from its
+key, or from Commands, which lists the ones that need no arguments under **This
+computer** (one with the same title as a host's action is listed once, as this
+computer's). It runs as in Rex for Mac and Windows: on this computer's server, with
+`ctx.server` set to the host's name and `ctx.session_id` and `ctx.block_id` the host's.
+Rex Rune sends Rex's `client.action` with `server` and `servers` naming that host alone,
+under a random id that is never its address. `rex.exec` runs on this computer and
+`rex.exec.session` on the host, by Rex's own rules. A `rex.ui` question comes from this
+computer's server, under its **Allow script prompts** switch.
+
+The calls the action makes on the host (`rex.call`, `rex.session`, `rex.block.call`)
+come back to Rex Rune, which makes each one once on its own connection to the host, as
+this client, and passes back the result or the host's error unchanged. It refuses, at
+once and without asking the host, only what would change this client's own standing
+there or what Rex Rune itself does only after you confirm: `client.*`,
+`session.attach`, `session.attach_all`, `session.bootstrap`, `session.detach`,
+`data.*`, `server.stop`, `server.tailscale.*`, `hosts.put` and `hosts.remove`
+(`block.method` is judged by the method it names). Everything else is made, including
+methods newer than this client, because the caller is your own config and Rex's helpers
+make calls nobody can list ahead of time. A refused call fails in Lua with an error that
+names the method. Limits: 64 calls per action, one at a time, 8 seconds each (a call
+that runs out says it may have run). A call no running action asked for is refused at
+once, so no action waits on Rex Rune.
+
+While the action runs, what you type to the host waits behind it, as for the host's own
+actions, for at most 35 seconds, and goes on at once if the action asks a question.
+Client actions the action queues with `rex.client.queue` run on the host's session
+under the same rules as the host's own: only if the host, session and keymap are
+unchanged and no dialog is open, and never one that needs you in person. The action is
+sent once and never retried; a call is made once; an answer that arrives after either
+connection changed is dropped. Nothing is started, stopped or created on either server
+by this, other than what the action itself asks for.
 
 Turn it off with **Use this computer's Rex config in every session** in Settings →
 Shortcuts (on by default; `"local_rex_config": false` in workspace.json). Off, every
@@ -474,8 +510,10 @@ keyboard's.
 The shortcut recorder, key modes and pane-resize bindings are described above.
 Commands runs a server action with `client.action` (origin `palette`) for the
 session and pane on screen, once: a failure is a notice and is never retried.
-Server actions that require arguments are not listed. Cross-server
-`client_call_requested` relaying is also not implemented
+Server actions that require arguments are not listed. `client_call_requested` is
+relayed only for this computer's actions run for a session on another host ([see
+above](#this-computers-actions-in-a-session-on-another-host)); one host's config
+reaching another host's sessions is not implemented
 ([#20](https://github.com/shuv1337/rex-rune/issues/20)). Agents should use Rex's
 session, window and block commands for server state, and show refusal messages.
 
@@ -488,7 +526,8 @@ Server action calls use a dedicated 35-second timeout (Rex allows an action 30
 seconds). The host's control loop is serial: later input and control commands
 queue behind a running action. Failed or timed-out input is never replayed
 automatically. Known returned client actions are performed once, in order;
-unknown names are ignored. No cross-server `servers` list is advertised. A
+unknown names are ignored. A host's own action advertises no `servers` list;
+only this computer's action for a session on another host names that one host. A
 returned action whose original host, session, pane or local keymap generation is
 no longer current is skipped with an informational notice rather than applied to
 a different target.

@@ -172,6 +172,8 @@ pub enum Group {
     Host,
     /// Actions the host's Rex server offers, not this client.
     Server,
+    /// Actions of this computer's Rex config, for a session on another host (#379).
+    Home,
     View,
     App,
 }
@@ -184,6 +186,7 @@ impl Group {
             Group::Pane => "Pane",
             Group::Host => "Host",
             Group::Server => "Server actions",
+            Group::Home => "This computer",
             Group::View => "View",
             Group::App => "App",
         }
@@ -199,6 +202,9 @@ pub enum Run {
     CloseApp,
     /// A named action of the host on screen, run there for the session and pane on screen.
     ServerAction(String),
+    /// A named action of this computer's Rex config, run on this computer's server for the
+    /// session and pane on screen, which are on another host.
+    HomeAction(String),
 }
 
 impl Run {
@@ -228,6 +234,7 @@ impl Run {
                     },
                 );
             }
+            Run::HomeAction(name) => s.run_home_action(name, None, "palette"),
         }
     }
 }
@@ -1510,7 +1517,7 @@ impl Workspace {
                     Intent::Command(Run::ServerAction(action.name.clone())),
                 )
                 .enabled(!block || in_pane);
-                command.entry.keys = self.shortcut_chords(&action.name, &Value::Null);
+                command.entry.keys = self.server_action_chords(&action.name, false);
                 command.entry.detail = keycaps::spell(&command.entry.keys);
                 command.keywords = Cow::Owned(
                     [
@@ -1521,6 +1528,64 @@ impl Workspace {
                     .into_iter()
                     .flatten()
                     .map(|words| fuzzy::fold(words))
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                );
+                Some(command)
+            })
+            .collect()
+    }
+
+    /// The actions of this computer's Rex config that need no arguments, while it is layered
+    /// over the host on screen: run on this computer's server for the session there. One
+    /// that a command above already offers by the same title is left out.
+    fn home_commands(&self, local: &[Command]) -> Vec<Command> {
+        let Some(home) = self.keymap_for(self.active).scope.home else {
+            return Vec::new();
+        };
+        // As the key path: the host connected, and a pane to act on, since Rex does not
+        // fill one in for an action run for another server.
+        let blocked = if !self.model().connected {
+            Some("Host not connected")
+        } else if self.home_action_target().is_none() {
+            Some("Needs a pane on screen")
+        } else {
+            None
+        };
+        home.iter()
+            .filter(|action| action.kind.as_deref() == Some("lua"))
+            .filter_map(|action| {
+                let label = action.title.clone().filter(|t| !t.trim().is_empty())?;
+                if needs_arguments(action.args.as_ref())
+                    || local
+                        .iter()
+                        .any(|command| plain(&command.entry.label) == plain(&label))
+                {
+                    return None;
+                }
+                let mut command = Command::new(
+                    format!("local:{}", action.name),
+                    Group::Home,
+                    label,
+                    Intent::Command(Run::HomeAction(action.name.clone())),
+                )
+                .blocked_by(blocked);
+                command.entry.keys = self.server_action_chords(&action.name, true);
+                command.entry.detail = keycaps::spell(&command.entry.keys);
+                if let Some(reason) = blocked {
+                    command.entry.keys.clear();
+                    command.entry.detail = reason.into();
+                }
+                command.keywords = Cow::Owned(
+                    [
+                        Some(&action.name),
+                        action.category.as_ref(),
+                        action.keywords.as_ref(),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .map(|words| fuzzy::fold(words))
+                    .chain(["this computer local".to_owned()])
                     .collect::<Vec<_>>()
                     .join(" "),
                 );
@@ -1546,7 +1611,15 @@ impl Workspace {
                 command.entry.keys.clear();
             }
         }
-        let server = self.server_commands(&commands);
+        // This computer's actions are listed over the host's own of the same title.
+        let home = self.home_commands(&commands);
+        let mut server = self.server_commands(&commands);
+        server.retain(|row| {
+            !home
+                .iter()
+                .any(|mine| plain(&mine.entry.label) == plain(&row.entry.label))
+        });
+        server.extend(home);
         commands.splice(after_host..after_host, server);
         commands
     }
@@ -1566,7 +1639,7 @@ impl Workspace {
                 .and_then(|p| p.target.as_ref().map(|t| t.name.clone()))
                 .or_else(|| self.focused_block().map(|b| self.pane_name(&b))),
             Group::Host | Group::Server => Some(self.settings.hosts[self.active].label.clone()),
-            Group::View | Group::App => None,
+            Group::Home | Group::View | Group::App => None,
         };
         match subject.filter(|s| !s.is_empty()) {
             Some(subject) => (format!("{} · {subject}", group.title()), Some(subject)),

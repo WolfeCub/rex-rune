@@ -160,7 +160,9 @@ fn cursor(s: &Workspace, inks: &Inks) -> El {
                         "Cursor preview: the chosen cursor at a terminal prompt.",
                         inks,
                         &sample,
-                    ),
+                    )
+                    // The blink runs only while the preview can be seen.
+                    .on_visible(|s: &mut Workspace, shown, _| s.cursor_blink.preview_shown = shown),
                     select_row(
                         "cursor-style",
                         "Cursor style",
@@ -201,9 +203,9 @@ fn cursor(s: &Workspace, inks: &Inks) -> El {
                 .chain(custom),
             ),
             footnote(
-                "A program that asks for a steady cursor keeps it. A pane without the keyboard \
-                 shows a hollow block, which never blinks. Nothing blinks while the system asks \
-                 for reduced motion.",
+                "A program that asks for a steady cursor keeps it unless Force style is on. A \
+                 pane without the keyboard shows a hollow block, which never blinks. Nothing \
+                 blinks while the system asks for reduced motion.",
             ),
         ],
     )

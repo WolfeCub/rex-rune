@@ -1469,7 +1469,7 @@ impl Workspace {
             term.cache_images(self.images.as_ref());
             term.resize_if_owner(cell);
             // Activity at the cursor, or a cursor that no longer blinks, is drawn at once.
-            if term.cursor_mark() != cursor || !term.cursor_may_blink(forced) {
+            if term.cursor_mark() != cursor || !term.cursor_may_blink(forced, cell) {
                 self.cursor_touched(key);
             }
         }

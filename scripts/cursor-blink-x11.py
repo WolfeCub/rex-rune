@@ -26,14 +26,14 @@ args = parser.parse_args()
 for tool in ("rex", "Xvfb", "openbox", "xdotool", "xmessage", "import"):
     assert shutil.which(tool), f"{tool} required"
 work = Path(tempfile.mkdtemp(prefix="rex-cursor-blink-")).resolve()
-for name in ("home", "config", "state", "runtime", "cache", "captures"):
+for name in ("home", "config", "state", "runtime", "cache", "data", "captures"):
     (work / name).mkdir(mode=0o700)
 for name in list(os.environ):
     if name.startswith(("REX_", "HERDR_")) or name in ("DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS"):
         del os.environ[name]
 os.environ.update(HOME=str(work / "home"), XDG_CONFIG_HOME=str(work / "config"),
                   XDG_STATE_HOME=str(work / "state"), XDG_RUNTIME_DIR=str(work / "runtime"),
-                  XDG_CACHE_HOME=str(work / "cache"), REX_BIN=BINARY,
+                  XDG_CACHE_HOME=str(work / "cache"), XDG_DATA_HOME=str(work / "data"), REX_BIN=BINARY,
                   REX_CAPTURE_OUT=str(work / "captures"), REX_SERVER="unix://" + str(work / "rex.sock"))
 spec = importlib.util.spec_from_file_location("accept", ROOT / "scripts/rune-acceptance-x11.py")
 accept = importlib.util.module_from_spec(spec)

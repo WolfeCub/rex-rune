@@ -5,8 +5,9 @@
 //! program hid, and a cursor the program asked to keep steady (DECSCUSR 2, 4 or 6, or a mode
 //! 12 reset) unless Force style overrules the program.
 //!
-//! The poll hook owns the phase, on Rune's clock, and asks to be woken only at the next
-//! phase change, so a steady cursor costs no timer and no frame. The cursor is drawn again
+//! The poll hook owns the phase, on Rune's clock, and keeps one keyed wake at the next phase
+//! change: a new cycle replaces it and a cursor that stops blinking cancels it, so a steady
+//! cursor costs no timer and no frame. The cursor is drawn again
 //! at once when something is typed into its pane, when it moves or when its row changes, and
 //! blinks again half a cycle later. A blink is the cursor element there or not there in one
 //! frame; it never fades.
@@ -14,8 +15,11 @@ use super::{
     panel::{PanelKind, SettingsSection},
     workspace::{HostId, Workspace},
 };
-use rune::Tx;
-use std::{cell::Cell, time::Duration};
+use rune::{Tx, WakeKey};
+use std::cell::Cell;
+
+/// The blink's one wake: re-armed in place, never accumulated.
+const WAKE: WakeKey = WakeKey::new(0x0062_6c69_6e6b);
 
 #[derive(Default)]
 pub struct CursorBlink {
@@ -29,9 +33,8 @@ pub struct CursorBlink {
     hidden: bool,
     /// Whether the system asked for reduced motion when the view last ran.
     pub reduced_motion: Cell<bool>,
-    /// The wake the last poll asked for, on Rune's clock; none when it asked for none.
-    #[cfg(test)]
-    wake: Option<f64>,
+    /// Whether the Cursor preview of Settings → Terminal is on screen, as Rune last said.
+    pub preview_shown: bool,
 }
 
 impl CursorBlink {
@@ -63,11 +66,6 @@ impl CursorBlink {
     pub fn running(&self) -> bool {
         self.running
     }
-
-    #[cfg(test)]
-    pub fn wake(&self) -> Option<f64> {
-        self.wake
-    }
 }
 
 /// The half of a `cycle` the cursor is drawn in, in milliseconds: the first, and the longer
@@ -89,25 +87,38 @@ impl Workspace {
         let Some(panel) = &self.panel else {
             let key = self.focused_key()?;
             let term = self.terminals.get(&key)?;
-            let forced = self.settings.terminal.cursor_force;
-            return term.cursor_may_blink(forced).then_some((cycle, Some(key)));
+            let (forced, cell) = (self.settings.terminal.cursor_force, self.metrics().cell);
+            return term
+                .cursor_may_blink(forced, cell)
+                .then_some((cycle, Some(key)));
         };
-        (matches!(panel.kind, PanelKind::Settings)
-            && self.settings_page() == SettingsSection::Terminal)
+        (matches!(panel.kind, PanelKind::Settings) && self.cursor_blink.preview_shown)
             .then_some((cycle, None))
+    }
+
+    /// Whether Settings → Terminal is mounted, under a list or form of its own included.
+    fn terminal_page_mounted(&self) -> bool {
+        self.settings_page() == SettingsSection::Terminal
+            && self.panel.as_ref().is_some_and(|panel| {
+                matches!(panel.kind, PanelKind::Settings)
+                    || super::settings_kit::has_settings_ancestor(panel)
+            })
     }
 
     /// Steps the blink to `clock` (seconds) and asks to be woken at the next phase change.
     /// True when a cursor has to be drawn or left out, so the view runs again.
     pub(super) fn poll_cursor_blink(&mut self, clock: f64, tx: &mut Tx) -> bool {
         let was = self.cursor_blink.hidden;
+        // A preview that is gone reports nothing more: the next one says when it shows.
+        if self.cursor_blink.preview_shown && !self.terminal_page_mounted() {
+            self.cursor_blink.preview_shown = false;
+        }
         let Some((cycle, pane)) = self.blink_target(tx) else {
             let blink = &mut self.cursor_blink;
-            (blink.pane, blink.since, blink.running, blink.hidden) = (None, None, false, false);
-            #[cfg(test)]
-            {
-                blink.wake = None;
+            if blink.running {
+                tx.cancel_wake(WAKE);
             }
+            (blink.pane, blink.since, blink.running, blink.hidden) = (None, None, false, false);
             return was;
         };
         let blink = &mut self.cursor_blink;
@@ -117,15 +128,12 @@ impl Workspace {
         }
         (blink.pane, blink.running) = (pane, true);
         let since = *blink.since.get_or_insert(clock);
-        let elapsed = ((clock - since).max(0.) * 1000.).round() as u64 % cycle;
-        let shown = shown_ms(cycle);
+        let run = ((clock - since).max(0.) * 1000.).round() as u64;
+        let (elapsed, shown) = (run % cycle, shown_ms(cycle));
         blink.hidden = elapsed >= shown;
-        let next = if blink.hidden { cycle } else { shown } - elapsed;
-        tx.wake_after(Duration::from_millis(next));
-        #[cfg(test)]
-        {
-            blink.wake = Some(clock + next as f64 / 1000.);
-        }
+        // The same deadline for a whole phase, so asking again on every poll changes nothing.
+        let next = run - elapsed + if blink.hidden { cycle } else { shown };
+        tx.wake_at_key(WAKE, since + next as f64 / 1000.);
         blink.hidden != was
     }
 

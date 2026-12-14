@@ -574,11 +574,18 @@ impl Term {
     /// Whether this pane, while it has the keyboard, draws a cursor that may blink: its
     /// program's own cursor, unless the program asked for a steady one and `forced` (Force
     /// style) does not overrule it. Not copy mode's cursor, not a cursor the program hid or
-    /// one scrolled out of view, and not while the find field has the keys.
-    pub fn cursor_may_blink(&self, forced: bool) -> bool {
+    /// one scrolled out of view, not one beyond this pane's edge (a wider terminal another
+    /// client sizes), and not while the find field has the keys.
+    pub fn cursor_may_blink(&self, forced: bool, cell: (f32, f32)) -> bool {
         !self.search.as_ref().is_some_and(|edit| edit.focused)
             && self.display_frame().is_some_and(|frame| {
-                frame.copy.is_none() && frame.cursor.is_some() && (forced || !frame.cursor_steady)
+                let rows = self.visible_rows(cell);
+                let start = frame.display_row_start(rows);
+                let drawn = frame.cursor.is_some_and(|(x, y)| {
+                    usize::from(x) < self.visible_cols(cell)
+                        && (start..start + rows).contains(&usize::from(y))
+                });
+                frame.copy.is_none() && drawn && (forced || !frame.cursor_steady)
             })
     }
 

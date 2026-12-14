@@ -142,9 +142,10 @@ and `sudo zypper remove rex-rune` on openSUSE. Removal preserves preferences and
 leaves Rex servers running. Avoid mixing installation methods: a user installation can shadow
 `/usr/bin/rex-rune`.
 
-RPMs are available starting with v0.21.0. On openSUSE, use Zypper to install
-the matching local RPM. The files have no embedded RPM signature. Verify the
-signed `SHA256SUMS` first; GitHub build provenance is also available for each RPM.
+RPMs are available starting with v0.21.0. The files have no embedded RPM
+signature. Verify the signed `SHA256SUMS` first; GitHub build provenance is
+also available for each RPM. On openSUSE, use Zypper with `--allow-unsigned-rpm`
+for the verified local file.
 
 Prebuilt packages are built on Ubuntu 24.04 and require **glibc 2.39+**. They are
 dynamically linked, not self-contained AppImages. Install your distribution's

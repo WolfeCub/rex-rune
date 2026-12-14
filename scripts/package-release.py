@@ -121,7 +121,7 @@ def package_rpm(tree, dist, version, arch, epoch):
             mode = 0o755 if dest == "/usr/bin/rex-rune" else 0o644
             entry = {"src": str(path), "dst": dest, "file_info": {"mode": mode}}
             if dest.startswith("/usr/share/doc/rex-rune/"):
-                entry["type"] = "license" if path.name == "LICENSE" else "doc"
+                entry["type"] = "doc"
             contents.append(entry)
     config = tree / "nfpm.json"
     config.write_text(json.dumps({

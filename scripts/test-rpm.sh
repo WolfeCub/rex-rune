@@ -17,7 +17,7 @@ distro=$2
 native="./rex-rune-$version-1.x86_64.rpm"
 case "$distro" in
     fedora) dnf -y install cpio diffutils rpmlint ;;
-    opensuse) zypper --non-interactive install cpio diffutils sudo ;;
+    opensuse) zypper --non-interactive install cpio diffutils ;;
     *) exit 2 ;;
 esac
 
@@ -35,17 +35,16 @@ for arch in x86_64 aarch64; do
     cp "/deb/$arch/usr/share/rex-rune/channel" "$payload/usr/share/rex-rune/channel"
     diff -r --no-dereference "/deb/$arch/usr" "$payload/usr"
     if command -v rpmlint >/dev/null; then
+        # Keep the report alongside the payload comparison. Duplicate license texts stay
+        # with their respective dependencies, and the release binary stays unchanged.
         rpmlint "$package" || echo "rpmlint reported findings (status $?)"
     fi
 done
 
-if [ "$distro" = fedora ]; then
-    dnf -y install "$native"
-else
-    install_dir=$(mktemp -d)
-    cp "$native" "$install_dir/"
-    (cd "$install_dir" && sudo zypper install --allow-unsigned-rpm ./rex-rune-*.rpm <<< y)
-fi
+case "$distro" in
+    fedora) dnf -y install "$native" ;;
+    opensuse) zypper --non-interactive install --allow-unsigned-rpm "$native" ;;
+esac
 test "$(rex-rune --version)" = "rex-rune $version"
 test "$(rex-linux --version)" = "rex-linux $version"
 cmp /usr/bin/rex-rune /deb/x86_64/usr/bin/rex-rune

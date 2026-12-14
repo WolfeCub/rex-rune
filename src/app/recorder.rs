@@ -562,6 +562,7 @@ impl Workspace {
         for index in 0..self.hosts.len() {
             self.send(index, HostCommand::Keymap(Box::new(declaration.clone())));
         }
+        self.sync_merged();
     }
 }
 

@@ -4,6 +4,9 @@
 Build `cargo build --locked --no-default-features --example undo_close_probe`.
 Pass that executable and the exact Rex server executables: an API 21 server, optionally an
 API 13 server, and with --api37 an API 37 server, where closes carry `undoable_for_secs`.
+`--only-api37` skips the older servers. On API 37 the probe also checks the Undo Close time
+limit, which takes about 40 seconds: a close under the 30 second limit can be undone while it
+is held and not after it, and a close with the limit Off ends its shell at once.
 No default Rex, HOME, socket, or interactive desktop is used.
 """
 import argparse
@@ -42,7 +45,7 @@ def run(probe, rex, revision):
                 if server.poll() is not None or time.monotonic() >= deadline:
                     raise RuntimeError(f"API {revision}: private server did not start")
                 time.sleep(0.05)
-            subprocess.run([probe, endpoint, str(revision)], cwd=root, env=env, check=True, timeout=60)
+            subprocess.run([probe, endpoint, str(revision)], cwd=root, env=env, check=True, timeout=150)
         except Exception:
             print(log.read_text())
             raise
@@ -59,10 +62,15 @@ def run(probe, rex, revision):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("probe", type=Path)
-    parser.add_argument("api21", type=Path)
+    parser.add_argument("api21", type=Path, nargs="?")
     parser.add_argument("api13", type=Path, nargs="?")
     parser.add_argument("--api37", type=Path)
+    parser.add_argument("--only-api37", type=Path, help="check an API 37 server alone")
     args = parser.parse_args()
+    if args.only_api37:
+        args.api21, args.api13, args.api37 = None, None, args.only_api37
+    elif args.api21 is None:
+        parser.error("an API 21 server is required unless --only-api37 names the server")
     servers = [(args.api21, 21), (args.api13, 13), (args.api37, 37)]
     servers = [(path, revision) for path, revision in servers if path is not None]
     resolved = [(path.resolve(strict=True), revision) for path, revision in servers]

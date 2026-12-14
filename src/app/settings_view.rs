@@ -16,7 +16,7 @@ use super::{
 };
 use rex_rune::settings::{
     NoticePosition, NotificationsConfig, PaneDensity, PaneHeader, TabPosition,
-    interface::{CloseConfirm, InterfaceConfig, ToolbarBehavior},
+    interface::{CloseConfirm, InterfaceConfig, ToolbarBehavior, UndoClose},
     workspaces::MAX_WORKSPACES,
 };
 use rune::{El, KeyEvent, PointerButton, ScrollPos, ScrollSpec, Tx, col, el, row, text};
@@ -50,7 +50,12 @@ const IF_PROGRAM_CLOSE_NOTE: &str = "Best effort. Undo close can bring it back."
 const IF_PROGRAM_CLOSE_FOOTNOTE: &str = "If a program is running is a best-effort check. A \
      close goes ahead without asking only when every pane it ends shows its shell, with nothing \
      working or waiting for you. Undo close in Commands brings such a close back for up to 10 \
-     minutes. Floating layers always ask. So do servers too old to hold a close that long.";
+     minutes, whatever the Undo Close time limit. Floating layers always ask. So do servers \
+     too old to hold a close that long.";
+const UNDO_CLOSE_FOOTNOTE: &str = "Undo close in Commands reopens the last close while Rex still \
+     holds it. Choosing the time needs Rex Server API 33 or later (Rex 1.0.2-preview.1 or \
+     newer): an older server holds a close for 1 minute unless this is Off. A close that skipped its question under If \
+     a program is running is held for 10 minutes, whatever this limit.";
 
 fn pane_switch(
     key: &str,
@@ -465,31 +470,55 @@ fn interface(s: &Workspace) -> El {
         ),
         section(
             "Closing",
-            [card([select_row_with_notes(
-                "close-confirm",
-                "Ask before closing",
-                match s.settings.interface.close_confirm {
-                    CloseConfirm::Always => "Panes, tabs, sessions and floating layers.",
-                    CloseConfirm::IfProgram => "Unless every pane that closes is an idle shell.",
-                    CloseConfirm::Never => NO_UNDO_CLOSE_NOTE,
-                },
-                &["Always", "If a program is running", "Never"],
-                &[None, Some(IF_PROGRAM_CLOSE_NOTE), Some(NO_UNDO_CLOSE_NOTE)],
-                CLOSE_CONFIRMS
-                    .iter()
-                    .position(|c| *c == s.settings.interface.close_confirm)
-                    .unwrap_or_default(),
-                |s, i, _| {
-                    s.settings.interface.close_confirm =
-                        CLOSE_CONFIRMS[i.min(CLOSE_CONFIRMS.len() - 1)];
-                    s.save();
-                },
-            )])]
+            [card([
+                select_row_with_notes(
+                    "close-confirm",
+                    "Ask before closing",
+                    match s.settings.interface.close_confirm {
+                        CloseConfirm::Always => "Panes, tabs, sessions and floating layers.",
+                        CloseConfirm::IfProgram => {
+                            "Unless every pane that closes is an idle shell."
+                        }
+                        CloseConfirm::Never => NO_UNDO_CLOSE_NOTE,
+                    },
+                    &["Always", "If a program is running", "Never"],
+                    &[None, Some(IF_PROGRAM_CLOSE_NOTE), Some(NO_UNDO_CLOSE_NOTE)],
+                    CLOSE_CONFIRMS
+                        .iter()
+                        .position(|c| *c == s.settings.interface.close_confirm)
+                        .unwrap_or_default(),
+                    |s, i, _| {
+                        s.settings.interface.close_confirm =
+                            CLOSE_CONFIRMS[i.min(CLOSE_CONFIRMS.len() - 1)];
+                        s.save();
+                    },
+                ),
+                select_row(
+                    "undo-close",
+                    "Undo Close time limit",
+                    if s.settings.interface.undo_close == UndoClose::Off {
+                        "Closed programs end right away."
+                    } else {
+                        "Closed programs keep running until the time is up."
+                    },
+                    &UndoClose::ALL.map(UndoClose::name),
+                    UndoClose::ALL
+                        .iter()
+                        .position(|limit| *limit == s.settings.interface.undo_close)
+                        .unwrap_or_default(),
+                    |s, i, _| {
+                        s.settings.interface.undo_close =
+                            UndoClose::ALL[i.min(UndoClose::ALL.len() - 1)];
+                        s.save();
+                    },
+                ),
+            ])]
             .into_iter()
             .chain(
                 (s.settings.interface.close_confirm == CloseConfirm::IfProgram)
                     .then(|| footnote(IF_PROGRAM_CLOSE_FOOTNOTE).key("close-confirm-footnote")),
-            ),
+            )
+            .chain([footnote(UNDO_CLOSE_FOOTNOTE).key("undo-close-footnote")]),
         ),
         section(
             "Downloads",

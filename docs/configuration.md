@@ -211,6 +211,19 @@ close actions returned by a server still require confirmation when offered. Clos
 permanent. Closing the app leaves server programs running. The default is
 omitted from the settings file, and unknown values fall back to **Always**.
 
+**Undo Close time limit**, in the same card (`interface.undo_close`), says how
+long Rex keeps a closed pane, tab or session, with its programs still running,
+for **Undo close** in Commands: **Off** (`"off"`), **30 seconds** (`"30s"`),
+**1 minute** (the default, left out of the settings file), **2 minutes** (`"2m"`)
+or **5 minutes** (`"5m"`). An unknown value reads as 1 minute. With **Off**,
+closed programs end right away and Undo close is unavailable unless Rex may
+still hold an earlier close. Choosing the time needs Rex Server API 33 or later
+(Rex 1.0.2-preview.1 or newer), which is sent `undoable_for_secs`; an API 20 to
+32 server holds a close for its own minute unless the limit is **Off**, when
+nothing asks it to hold the close. A close that skipped its question under **If
+a program is running** is held for 10 minutes whatever this limit, because Undo
+close is what makes skipping the question safe.
+
 **Toolbar visibility** in Interface settings (`interface.toolbar`) offers **Always
 show** (`"always"`, the default and fallback for unknown values), **Show on
 hover** (`"on_hover"`) and **Hidden** (`"hidden"`). The latter two give the

@@ -25,7 +25,7 @@ use rex_rune::{
         HostCommand, UNDO_CLOSE_DISCONNECTED, UNDO_CLOSE_MIN_API_REVISION, UNDO_CLOSE_REQUIRES_API,
     },
     fuzzy, layers,
-    settings::{PaneDensity, TabPosition, workspaces::MAX_WORKSPACES},
+    settings::{PaneDensity, TabPosition, interface::UndoClose, workspaces::MAX_WORKSPACES},
 };
 use rune::Tx;
 use serde_json::{Value, json};
@@ -437,6 +437,9 @@ fn split_id(way: SplitWay) -> &'static str {
     }
 }
 
+/// Why Undo close is unavailable while the Undo Close time limit is Off.
+pub(super) const UNDO_CLOSE_OFF: &str = "Undo Close is off in Settings → Interface";
+
 impl Workspace {
     fn undo_close_blocked(&self) -> Option<&'static str> {
         let model = self.model();
@@ -447,6 +450,16 @@ impl Workspace {
             .api_revision_at_least(UNDO_CLOSE_MIN_API_REVISION)
         {
             Some(UNDO_CLOSE_REQUIRES_API)
+        } else if self.settings.interface.undo_close == UndoClose::Off
+            && !self
+                .undo_until
+                .get(&self.hosts[self.active].id)
+                .is_some_and(|until| *until > std::time::Instant::now())
+        {
+            // Nothing this client closed can still be held: no offer of an undo that cannot
+            // happen. A close sent before the limit was turned off, or one that skipped its
+            // question for an idle shell, keeps the command until its hold runs out.
+            Some(UNDO_CLOSE_OFF)
         } else {
             None
         }

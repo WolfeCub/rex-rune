@@ -502,6 +502,75 @@ fn closing_preference_is_searchable_and_saves_each_choice_locally() {
 }
 
 #[test]
+fn the_undo_close_time_limit_is_searchable_and_saved_only_when_not_a_minute() {
+    use rex_rune::settings::interface::UndoClose;
+    let mut rt = settings_at(SettingsSection::Interface, 1., (640., 480.));
+    let requests = capture_host(&mut rt.state, 0);
+    assert_eq!(rt.state.settings.interface.undo_close, UndoClose::Minute);
+    rt.update(|s, _| {
+        s.settings_nav.search.text = "undo close".into();
+        s.settings_search_changed();
+    });
+    let hit = rt
+        .state
+        .settings_nav
+        .hits()
+        .iter()
+        .position(|h| h.label == "Undo Close time limit" && h.page == SettingsSection::Interface)
+        .expect("found by name");
+    rt.update(|s, tx| s.open_settings_hit(hit, tx));
+    settle(&mut rt);
+    let texts = |rt: &Runtime<Workspace>| -> Vec<String> {
+        rt.elements().into_iter().filter_map(|e| e.text).collect()
+    };
+    for (index, limit, written) in [
+        (0, UndoClose::Off, Some("off")),
+        (1, UndoClose::Seconds30, Some("30s")),
+        (3, UndoClose::Minutes2, Some("2m")),
+        (4, UndoClose::Minutes5, Some("5m")),
+        (2, UndoClose::Minute, None),
+    ] {
+        click(&mut rt, "undo-close");
+        settle(&mut rt);
+        click(&mut rt, &format!("entry:{index}"));
+        settle(&mut rt);
+        assert!(matches!(kind(&rt), Some(PanelKind::Settings)));
+        assert_eq!(rt.state.settings.interface.undo_close, limit);
+        let disk: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&rt.state.settings_path).unwrap()).unwrap();
+        assert_eq!(
+            disk["interface"].get("undo_close").and_then(|v| v.as_str()),
+            written
+        );
+        assert_eq!(relaunch(&rt.state).settings.interface.undo_close, limit);
+        let helper = if limit == UndoClose::Off {
+            "Closed programs end right away."
+        } else {
+            "Closed programs keep running until the time is up."
+        };
+        assert!(texts(&rt).iter().any(|t| t == helper), "{limit:?}");
+    }
+    // One sentence under each setting says a close that skipped its question keeps its hold.
+    let footnote = texts(&rt)
+        .into_iter()
+        .find(|t| t.starts_with("Undo close in Commands reopens"))
+        .unwrap();
+    assert!(footnote.contains("held for 10 minutes, whatever this limit"));
+    assert!(footnote.contains("Rex Server API 33 or later (Rex 1.0.2-preview.1 or newer)"));
+    rt.update(|s, _| s.settings.interface.close_confirm = CloseConfirm::IfProgram);
+    settle(&mut rt);
+    assert!(
+        texts(&rt)
+            .iter()
+            .any(|t| t.contains("whatever the Undo Close time limit"))
+    );
+    // A value from a newer version reads as the minute every server gave before.
+    let newer: Settings = serde_json::from_str(r#"{"interface": {"undo_close": "1h"}}"#).unwrap();
+    assert_eq!(newer.interface.undo_close, UndoClose::Minute);
+    assert!(requests.is_empty() && rt.state.claimed.is_empty());
+}
+
+#[test]
 #[ignore = "run individually with REX_TEST_SNAP_DIR"]
 fn close_confirmation_settings_draw() {
     let mut camera = Camera::new().expect("REX_TEST_SNAP_DIR");

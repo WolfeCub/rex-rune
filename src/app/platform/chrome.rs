@@ -31,16 +31,19 @@ pub const WINDOW_RADIUS: f32 = 10.;
 /// each time the window comes forward, never per frame.
 pub fn composited() -> bool {
     // Tests never open a display connection.
-    if cfg!(test) {
-        return true;
-    }
-    #[cfg(target_os = "linux")]
-    {
-        // winit's own order: Wayland when the session names a compositor, else X11.
-        let named = |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
-        named("WAYLAND_DISPLAY") || named("WAYLAND_SOCKET") || x11_compositing_manager()
-    }
-    #[cfg(not(target_os = "linux"))]
+    cfg!(test) || desktop_composites()
+}
+
+#[cfg(target_os = "linux")]
+fn desktop_composites() -> bool {
+    // winit's own order: Wayland when the session names a compositor, else X11.
+    let named = |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
+    named("WAYLAND_DISPLAY") || named("WAYLAND_SOCKET") || x11_compositing_manager()
+}
+
+/// Only Linux asks ([`ROUND_WINDOW`]).
+#[cfg(not(target_os = "linux"))]
+fn desktop_composites() -> bool {
     false
 }
 

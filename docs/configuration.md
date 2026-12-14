@@ -214,6 +214,19 @@ close actions returned by a server still require confirmation when offered. Clos
 permanent. Closing the app leaves server programs running. The default is
 omitted from the settings file, and unknown values fall back to **Always**.
 
+**Undo Close time limit**, in the same card (`interface.undo_close`), says how
+long Rex keeps a closed pane, tab or session, with its programs still running,
+for **Undo close** in Commands: **Off** (`"off"`), **30 seconds** (`"30s"`),
+**1 minute** (the default, left out of the settings file), **2 minutes** (`"2m"`)
+or **5 minutes** (`"5m"`). An unknown value reads as 1 minute. With **Off**,
+closed programs end right away and Undo close is unavailable unless Rex may
+still hold an earlier close. Choosing the time needs Rex Server API 33 or later
+(Rex 1.0.2-preview.1 or newer), which is sent `undoable_for_secs`; an API 20 to
+32 server holds a close for its own minute unless the limit is **Off**, when
+nothing asks it to hold the close. A close that skipped its question under **If
+a program is running** is held for 10 minutes whatever this limit, because Undo
+close is what makes skipping the question safe.
+
 **Toolbar visibility** in Interface settings (`interface.toolbar`) offers **Always
 show** (`"always"`, the default and fallback for unknown values), **Show on
 hover** (`"on_hover"`) and **Hidden** (`"hidden"`). The latter two give the
@@ -237,6 +250,20 @@ Commands or your shortcuts to run the same actions. This applies whenever the
 toolbar is visible, including on hover and in the macOS title row. The switch
 is off by default and is saved locally as `interface.hide_toolbar_buttons: true`
 only when on.
+
+On Linux, **Settings → Interface → Appearance → Rounded window corners**
+uses a continuous 12 pt curve on all four corners of a floating window, so
+the window agrees with the rounded panes inside it. The corners stay square
+when the window is maximized, full screen or reported as tiled by the window
+manager, as sway reports its tiles. A tiling compositor that does not report
+tiling gets rounded tiles. The desktop has to show what is
+behind the corners: every Wayland compositor does. On X11 the corners are
+rounded only while a compositing manager runs (Rex asks again each time the
+window comes forward) and only with a graphics driver that offers a
+transparent X11 surface; otherwise the window stays square in its own colour.
+The switch is off by default and is not offered on macOS or Windows, which
+shape their own windows. Rex saves `interface.rounded_window_corners: true`
+locally only when you turn it on.
 
 **Window buttons** on Linux follow the desktop's button layout; there is no setting
 in Rex. The toolbar ends in Close alone by default. Where the desktop's Settings
@@ -519,7 +546,16 @@ declared theme's background.
 
 Headed cards include steady typography, cursor and selection previews. Cursor
 style chooses Block, Bar or Underline as the local default; explicit program
-requests win unless **Force style** is on. **Copy on selection** and **Primary
+requests win unless **Force style** is on. **Blink speed** is Off by default;
+Slow, Normal and Fast blink the cursor of the pane with the keyboard once every
+1.6, 1.2 or 0.8 seconds (half on, half off), and Custom adds a **Blink cycle**
+field of 400 to 10,000 ms. The cursor is drawn at once when you type, when it
+moves and when its row changes. A program that asks for a steady cursor
+(DECSCUSR 2, 4 or 6) keeps it unless **Force style** is on. Hollow cursors, copy
+mode's cursor and hidden cursors never blink, and nothing blinks in an unfocused
+or covered window or while the system asks for reduced motion. Rex saves `terminal.cursor_blink`
+(`slow`, `normal`, `fast` or `custom`) only when it is not Off, and
+`terminal.cursor_blink_ms` only when it is not 1200. **Copy on selection** and **Primary
 selection** work as described in [Terminal, search, selection and
 clipboard](terminal.md#selection-and-local-history); both default off. Selection
 foreground/background each offer Theme, Cell foreground and Cell background; equal

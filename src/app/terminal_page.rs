@@ -14,7 +14,7 @@ use super::{
     workspace::Workspace,
 };
 use rex_rune::settings::terminal::{
-    CursorStyle, LocalEcho, OptionKey, SelectionColor, TerminalConfig,
+    CursorBlink, CursorStyle, LocalEcho, OptionKey, SelectionColor, TerminalConfig,
 };
 use rune::{El, TextStyle, col, row, text};
 
@@ -118,40 +118,93 @@ fn cursor(s: &Workspace, inks: &Inks) -> El {
     let config = &s.settings.terminal;
     let mut sample = inks.sample(vec![vec![plain("~/rex ").color(inks.path), plain("$ ")]]);
     sample.cursor = Some(((8, 0), config.cursor_style.shape()));
+    sample.blink_off = s.cursor_blink.hides_preview();
+    let custom = (config.cursor_blink == CursorBlink::Custom).then(|| {
+        let (least, most) = CursorBlink::CUSTOM_MS;
+        setting(
+            "Blink cycle",
+            "One blink, on and off, from 400 to 10,000 ms.",
+            rune_kit::NumberField::new(&s.blink_cycle_input)
+                .label("Blink cycle in milliseconds")
+                .controlled_value(config.blink_cycle_ms().map(f64::from))
+                .integer()
+                .min(f64::from(least))
+                .max(f64::from(most))
+                .allow_empty(false)
+                .suffix("ms")
+                .width(Some(104.))
+                .height(26.)
+                .text_style(ui(13.))
+                .on_edit(|s: &mut Workspace| &mut s.blink_cycle_input)
+                .on_commit(|s: &mut Workspace, value| {
+                    if let Some(ms) = value
+                        && s.settings.terminal.cursor_blink_ms != ms as u32
+                    {
+                        s.settings.terminal.cursor_blink_ms = ms as u32;
+                        s.save();
+                    }
+                })
+                .build(palette().kit())
+                .key("cursor-blink-cycle"),
+        )
+    });
     section(
         "Cursor",
         [
-            card([
-                preview(
-                    s,
-                    "cursor-preview",
-                    "Cursor preview: the chosen cursor at a terminal prompt.",
-                    inks,
-                    &sample,
-                ),
-                select_row(
-                    "cursor-style",
-                    "Cursor style",
-                    "",
-                    &CursorStyle::ALL.map(CursorStyle::name),
-                    CursorStyle::ALL
-                        .iter()
-                        .position(|style| *style == config.cursor_style)
-                        .unwrap_or_default(),
-                    |s, i, _| {
-                        s.set_cursor_style(CursorStyle::ALL[i.min(CursorStyle::ALL.len() - 1)])
-                    },
-                ),
-                setting(
-                    "Force style",
-                    "Ignore programs' requests to change the cursor's shape.",
-                    toggle("cursor-force", "Force style", config.cursor_force, |c| {
-                        &mut c.cursor_force
-                    }),
-                ),
-            ]),
+            card(
+                [
+                    preview(
+                        s,
+                        "cursor-preview",
+                        "Cursor preview: the chosen cursor at a terminal prompt.",
+                        inks,
+                        &sample,
+                    )
+                    // The blink runs only while the preview can be seen.
+                    .on_visible(|s: &mut Workspace, shown, _| s.cursor_blink.preview_shown = shown),
+                    select_row(
+                        "cursor-style",
+                        "Cursor style",
+                        "",
+                        &CursorStyle::ALL.map(CursorStyle::name),
+                        CursorStyle::ALL
+                            .iter()
+                            .position(|style| *style == config.cursor_style)
+                            .unwrap_or_default(),
+                        |s, i, _| {
+                            s.set_cursor_style(CursorStyle::ALL[i.min(CursorStyle::ALL.len() - 1)])
+                        },
+                    ),
+                    setting(
+                        "Force style",
+                        "Ignore programs' requests for a cursor shape or a steady cursor.",
+                        toggle("cursor-force", "Force style", config.cursor_force, |c| {
+                            &mut c.cursor_force
+                        }),
+                    ),
+                    select_row(
+                        "cursor-blink",
+                        "Blink speed",
+                        "Blinks the cursor of the pane you type in.",
+                        &CursorBlink::ALL.map(CursorBlink::name),
+                        CursorBlink::ALL
+                            .iter()
+                            .position(|speed| *speed == config.cursor_blink)
+                            .unwrap_or_default(),
+                        |s, i, _| {
+                            s.settings.terminal.cursor_blink =
+                                CursorBlink::ALL[i.min(CursorBlink::ALL.len() - 1)];
+                            s.save();
+                        },
+                    ),
+                ]
+                .into_iter()
+                .chain(custom),
+            ),
             footnote(
-                "The cursor is steady and never blinks. A pane without the keyboard shows a hollow block.",
+                "A program that asks for a steady cursor keeps it unless Force style is on. A \
+                 pane without the keyboard shows a hollow block, which never blinks. Nothing \
+                 blinks while the system asks for reduced motion.",
             ),
         ],
     )

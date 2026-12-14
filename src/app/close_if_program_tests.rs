@@ -3,7 +3,7 @@ use super::*;
 use crate::app::{panel::PaneAction, tabs::TabAction};
 use rex_rune::{
     connection::{MAX_UNDO_CLOSE_SECS, titles::Place},
-    settings::interface::CloseConfirm,
+    settings::interface::{CloseConfirm, UndoClose},
 };
 use serde_json::{Value, json};
 
@@ -310,5 +310,191 @@ fn a_cached_view_this_connection_never_attached_asks() {
         close(&mut ws, way);
         assert!(asks(&ws, way), "{way:?}");
         assert!(rx.is_empty(), "{way:?}");
+    }
+}
+
+/// What each Undo Close time limit asks a close to be held for: none is the default minute,
+/// which the worker says, and 0 is no hold.
+fn limit_held(limit: UndoClose) -> Option<u32> {
+    match limit {
+        UndoClose::Off => Some(0),
+        UndoClose::Seconds30 => Some(30),
+        UndoClose::Minute => None,
+        UndoClose::Minutes2 => Some(120),
+        UndoClose::Minutes5 => Some(300),
+    }
+}
+
+#[test]
+fn the_undo_close_time_limit_sets_how_long_an_asked_or_unasked_close_is_held() {
+    for limit in UndoClose::ALL {
+        for way in WAYS {
+            // Behind its question, confirmed.
+            let (mut ws, rx) = idle(CloseConfirm::Always);
+            ws.settings.interface.undo_close = limit;
+            close(&mut ws, way);
+            assert!(asks(&ws, way) && rx.is_empty(), "{limit:?} {way:?}");
+            ws.submit(&mut rune::Tx::default());
+            let held = limit_held(limit);
+            assert_eq!(closes(&rx), sent(way, (None, held)), "{limit:?} {way:?}");
+
+            // Under Never, with no question.
+            let (mut ws, rx) = idle(CloseConfirm::Never);
+            ws.settings.interface.undo_close = limit;
+            close(&mut ws, way);
+            let bound = never(way).0;
+            assert_eq!(closes(&rx), sent(way, (bound, held)), "{limit:?} {way:?}");
+        }
+    }
+}
+
+#[test]
+fn a_close_that_skipped_its_question_is_held_ten_minutes_whatever_the_limit() {
+    for limit in UndoClose::ALL {
+        for way in WAYS {
+            let (mut ws, rx) = idle(CloseConfirm::IfProgram);
+            ws.settings.interface.undo_close = limit;
+            close(&mut ws, way);
+            assert!(ws.panel.is_none(), "{limit:?} {way:?}");
+            assert_eq!(closes(&rx), sent(way, QUIET), "{limit:?} {way:?}");
+        }
+        // The same mode's question, once answered, follows the limit like any other.
+        let (mut ws, rx) = idle(CloseConfirm::IfProgram);
+        ws.settings.interface.undo_close = limit;
+        busy(&mut ws, "block:b");
+        close(&mut ws, Way::Pane);
+        ws.submit(&mut rune::Tx::default());
+        assert_eq!(
+            closes(&rx),
+            sent(Way::Pane, (None, limit_held(limit))),
+            "{limit:?}"
+        );
+    }
+}
+
+#[test]
+fn undo_close_is_offered_with_the_limit_off_only_while_rex_may_still_hold_a_close() {
+    use crate::app::{actions, commands::UNDO_CLOSE_OFF};
+    let undo = |ws: &Workspace| {
+        ws.commands()
+            .into_iter()
+            .find(|row| row.id == actions::UNDO_CLOSE)
+            .unwrap()
+            .entry
+    };
+    let asked = |ws: &mut Workspace, rx: &flume::Receiver<HostCommand>| {
+        rx.drain();
+        ws.undo_close();
+        rx.try_iter()
+            .any(|command| matches!(command, HostCommand::UndoClose { epoch: 7 }))
+    };
+
+    // Off, and nothing this client closed is held: no offer, and the reason is said.
+    let (mut ws, rx) = idle(CloseConfirm::Never);
+    ws.settings.interface.undo_close = UndoClose::Off;
+    assert!(!undo(&ws).enabled);
+    assert_eq!(undo(&ws).detail, UNDO_CLOSE_OFF);
+    assert!(!asked(&mut ws, &rx));
+    assert_eq!(ws.notices.last().unwrap().text, UNDO_CLOSE_OFF);
+    // A close sent with the limit Off is not held, so there is still nothing to undo.
+    close(&mut ws, Way::Pane);
+    assert_eq!(closes(&rx), sent(Way::Pane, (None, Some(0))));
+    assert!(!undo(&ws).enabled && !asked(&mut ws, &rx));
+
+    // A close that skipped its question is held for ten minutes even then.
+    let (mut ws, rx) = idle(CloseConfirm::IfProgram);
+    ws.settings.interface.undo_close = UndoClose::Off;
+    assert!(!undo(&ws).enabled);
+    close(&mut ws, Way::Pane);
+    assert_eq!(closes(&rx), sent(Way::Pane, QUIET));
+    assert!(undo(&ws).enabled && asked(&mut ws, &rx));
+
+    // Rex's answers and reconnects never change the gate (round 2's sequence): a second
+    // undo before the UI syncs, then a silent close, then the answers, the second empty.
+    // Rex holds that new close, so the command stays offered.
+    let answer = |ws: &mut Workspace, notice: Option<&str>| {
+        let mut model = ws.hosts[0].model.clone();
+        model.notice = notice.map(Into::into);
+        *ws.hosts[0].connection.model.lock().unwrap() = model;
+        ws.sync(0, &mut rune::Tx::default());
+    };
+    assert!(asked(&mut ws, &rx));
+    close(&mut ws, Way::Pane);
+    assert_eq!(closes(&rx), sent(Way::Pane, QUIET));
+    answer(&mut ws, None);
+    answer(&mut ws, Some("Nothing to reopen"));
+    assert!(undo(&ws).enabled && asked(&mut ws, &rx));
+    // After an undo it can stay offered until the time passes: pressing it then shows
+    // Rex's "Nothing to reopen", never a refusal of a close Rex still holds. A reconnect
+    // leaves the time as it was.
+    let id = ws.hosts[0].id;
+    let held = ws.undo_until[&id];
+    let mut model = ws.hosts[0].model.clone();
+    model.connection_epoch += 1;
+    *ws.hosts[0].connection.model.lock().unwrap() = model;
+    ws.sync(0, &mut rune::Tx::default());
+    assert_eq!(ws.undo_until[&id], held);
+    assert!(undo(&ws).enabled);
+
+    // Expiry: offered before the deadline, unavailable once it has passed.
+    let (mut ws, rx) = idle(CloseConfirm::IfProgram);
+    ws.settings.interface.undo_close = UndoClose::Off;
+    close(&mut ws, Way::Pane);
+    rx.drain();
+    let now = std::time::Instant::now();
+    let id = ws.hosts[0].id;
+    ws.undo_until
+        .insert(id, now + std::time::Duration::from_secs(1));
+    assert!(undo(&ws).enabled && asked(&mut ws, &rx));
+    ws.undo_until
+        .insert(id, now - std::time::Duration::from_millis(1));
+    assert!(!undo(&ws).enabled && !asked(&mut ws, &rx));
+    assert_eq!(undo(&ws).detail, UNDO_CLOSE_OFF);
+
+    // A later, shorter hold never shortens an earlier, longer one.
+    let (mut ws, rx) = idle(CloseConfirm::IfProgram);
+    ws.settings.interface.undo_close = UndoClose::Seconds30;
+    close(&mut ws, Way::Pane);
+    assert_eq!(closes(&rx), sent(Way::Pane, QUIET));
+    let id = ws.hosts[0].id;
+    let long = ws.undo_until[&id];
+    ws.settings.interface.close_confirm = CloseConfirm::Never;
+    close(&mut ws, Way::Pane);
+    assert_eq!(closes(&rx), sent(Way::Pane, (None, Some(30))));
+    assert_eq!(ws.undo_until[&id], long);
+    let left = long - std::time::Instant::now();
+    assert!((590..=600).contains(&left.as_secs()), "{left:?}");
+    ws.settings.interface.undo_close = UndoClose::Off;
+    assert!(undo(&ws).enabled && asked(&mut ws, &rx));
+
+    // A close held under an earlier limit keeps its undo after the limit is turned off,
+    // until its time is up.
+    let (mut ws, rx) = idle(CloseConfirm::Never);
+    ws.settings.interface.undo_close = UndoClose::Seconds30;
+    close(&mut ws, Way::Pane);
+    ws.settings.interface.undo_close = UndoClose::Off;
+    assert!(undo(&ws).enabled && asked(&mut ws, &rx));
+    let id = ws.hosts[0].id;
+    *ws.undo_until.get_mut(&id).unwrap() = std::time::Instant::now();
+    assert!(!undo(&ws).enabled && !asked(&mut ws, &rx));
+
+    // An API 20 to 32 server holds any close that is not Off for its own minute.
+    let (mut ws, rx) = idle(CloseConfirm::Never);
+    ws.hosts[0].model.protocol.api_revision = Some(21);
+    ws.settings.interface.undo_close = UndoClose::Seconds30;
+    close(&mut ws, Way::Pane);
+    let held = ws.undo_until[&ws.hosts[0].id] - std::time::Instant::now();
+    assert!((55..=60).contains(&held.as_secs()), "{held:?}");
+    rx.drain();
+
+    // With any limit but Off the command is offered as it always was, whatever this
+    // client noted of its holds.
+    for limit in UndoClose::ALL.into_iter().filter(|l| *l != UndoClose::Off) {
+        let (mut ws, rx) = idle(CloseConfirm::Always);
+        ws.settings.interface.undo_close = limit;
+        assert!(undo(&ws).enabled && asked(&mut ws, &rx), "{limit:?}");
+        let past = std::time::Instant::now() - std::time::Duration::from_secs(1);
+        ws.undo_until.insert(ws.hosts[0].id, past);
+        assert!(undo(&ws).enabled && asked(&mut ws, &rx), "{limit:?}");
     }
 }

@@ -1003,6 +1003,38 @@ fn tab_transfers_append_the_foreground_tab_in_this_hosts_session_order() {
 }
 
 #[test]
+fn returned_tab_transfers_explain_the_refusal_without_moving_a_tab() {
+    for action in [actions::MOVE_TAB_PREVIOUS, actions::MOVE_TAB_NEXT] {
+        let (mut ws, first, second) = fixture();
+        let mut model = ws.hosts[0].model.clone();
+        model.sessions = vec![session("before"), session("s"), session("after")];
+        model.protocol.api_revision = Some(41);
+        model
+            .client_actions
+            .push(rex_rune::connection::actions::Queued {
+                generation: ws.keymap_generation,
+                session: model.selected.clone(),
+                block: None,
+                action: serde_json::from_value(json!({"action": action})).unwrap(),
+            });
+        *ws.hosts[0].connection.model.lock().unwrap() = model;
+        ws.sync(0, &mut rune::Tx::default());
+        assert_eq!(
+            notices(&ws),
+            [
+                "Returned client action skipped: only the person at this computer can move a tab between sessions."
+            ]
+        );
+        assert!(
+            !first
+                .try_iter()
+                .chain(second.try_iter())
+                .any(|c| matches!(c, HostCommand::LayoutDrop { .. }))
+        );
+    }
+}
+
+#[test]
 fn tab_transfer_rows_and_dispatch_share_the_same_boundaries() {
     for (connected, revision, reason) in [
         (false, Some(41), "Host disconnected"),

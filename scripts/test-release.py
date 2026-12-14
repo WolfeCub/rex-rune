@@ -33,7 +33,8 @@ def fixtures(dist):
     for target, arch in TARGETS.items():
         cpu = target.split("-linux-")[0]
         for name in (f"rex-rune-{VERSION}-{target}.tar.gz", f"rex-linux-{VERSION}-{target}.tar.gz",
-                     f"rex-rune_{VERSION}_{arch}.deb", f"rex-rune-bin-{VERSION}-1-{cpu}.pkg.tar.zst"):
+                     f"rex-rune_{VERSION}_{arch}.deb", f"rex-rune-bin-{VERSION}-1-{cpu}.pkg.tar.zst",
+                     f"rex-rune-{VERSION}-1.{cpu}.rpm"):
             packages[name] = (name + "\nfixture package\n").encode()
             (dist / name).write_bytes(packages[name])
     (dist / "SHA256SUMS").write_text("".join(
@@ -159,18 +160,20 @@ class ManifestTests(unittest.TestCase):
         self.assertEqual(set(value["targets"]), set(TARGETS))
         for target, arch in TARGETS.items():
             entry = value["targets"][target]
-            self.assertEqual(set(entry), {"min_glibc", "tarball", "archive", "deb", "pacman"})
+            self.assertEqual(set(entry), {"min_glibc", "tarball", "archive", "deb", "pacman", "rpm"})
             self.assertEqual(set(entry["tarball"]), {"url", "size", "sha256"})
             self.assertEqual(set(entry["archive"]), {"url", "size", "sha256"})
             self.assertEqual(set(entry["deb"]), {"name", "size", "sha256"})
             self.assertEqual(set(entry["pacman"]), {"name", "size", "sha256"})
+            self.assertEqual(set(entry["rpm"]), {"name", "size", "sha256"})
             self.assertEqual(entry["min_glibc"], "2.39")
             cpu = target.split("-linux-")[0]
             # `tarball` is what the 0.7.x updater downloads: the bridge under the old name.
             for kind, name in (("tarball", f"rex-linux-{VERSION}-{target}.tar.gz"),
                                ("archive", f"rex-rune-{VERSION}-{target}.tar.gz"),
                                ("deb", f"rex-rune_{VERSION}_{arch}.deb"),
-                               ("pacman", f"rex-rune-bin-{VERSION}-1-{cpu}.pkg.tar.zst")):
+                               ("pacman", f"rex-rune-bin-{VERSION}-1-{cpu}.pkg.tar.zst"),
+                               ("rpm", f"rex-rune-{VERSION}-1.{cpu}.rpm")):
                 package = entry[kind]
                 self.assertEqual(package["size"], len(self.packages[name]))
                 self.assertEqual(package["sha256"], hashlib.sha256(self.packages[name]).hexdigest())

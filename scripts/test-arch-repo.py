@@ -73,7 +73,7 @@ package() {
 
 
 def fixture(dist, version, client='rex-rune', certificate=None, recipe=None):
-    """A release's packages: under the old name it has six, since the rename eight.
+    """A release's packages, including the RPMs on new releases.
     `certificate` is the package-signing certificate the renamed package's update helper
     is built to trust, as the release tarball carries the real one."""
     dist.mkdir()
@@ -97,6 +97,8 @@ def fixture(dist, version, client='rex-rune', certificate=None, recipe=None):
         shutil.rmtree(stage)
         if client != 'rex-linux':
             (dist / f'rex-linux-{version}-{a}-linux-gnu.tar.gz').write_text('fixture bridge tarball\n')
+    for name in site_builder.rpm_assets('v' + version, f'{client}-bin'):
+        (dist / name).write_text('fixture rpm\n')
     for a in ('amd64', 'arm64'):
         (dist / f'{client}_{version}_{a}.deb').write_text('fixture deb\n')
     arch.package(dist, version, LEGACY_RECIPE if client == 'rex-linux' else recipe, client)
@@ -109,10 +111,22 @@ def release(tag, immutable=True, complete=True, prerelease=False, pacman=True, b
             assets.append({'name': f'{base}-{tag[1:]}-1-{a}.pkg.tar.zst'})
             if complete:
                 assets.append({'name': f'{base}-{tag[1:]}-1-{a}.pkg.tar.zst.sig'})
+        if '-' not in tag:
+            assets.extend({'name': name} for name in site_builder.rpm_assets(tag, base))
     return {'tag_name': tag, 'draft': False, 'prerelease': prerelease, 'immutable': immutable, 'assets': assets}
 
 
 class SelectionTests(unittest.TestCase):
+    def test_rpm_generation_requires_both_assets_without_downloading_them(self):
+        before = release('v0.20.1')
+        after = release('v0.21.0')
+        selected = site_builder.select([before, after], set())
+        self.assertEqual([tag for _, tag, _ in selected], ['v0.21.0', 'v0.20.1'])
+        self.assertEqual(len(site_builder.release_packages('0.21.0', 'rex-rune-bin')), 10)
+        self.assertFalse(any(name.endswith('.rpm') for name in selected[0][2]))
+        after['assets'] = [asset for asset in after['assets'] if not asset['name'].endswith('.aarch64.rpm')]
+        self.assertRaises(ValueError, self.tags, [before, after])
+
     def tags(self, releases, exclude=(), require_tag=None):
         return [tag for _, tag, _ in site_builder.select(releases, set(exclude), require_tag)]
 
@@ -180,14 +194,14 @@ def main():
                 fixture(dist, v, client, keys / site_builder.CERTIFICATE)
                 subprocess.run(['python3', str(SCRIPTS / 'sign-packages.py'), '--dist', str(dist),
                                 '--certificate', str(keys / site_builder.CERTIFICATE)], env=sign_env, check=True)
-                packages = sorted(p for p in dist.iterdir() if p.name.endswith(('.tar.gz', '.deb', '.pkg.tar.zst')))
+                packages = sorted(p for p in dist.iterdir() if p.name.endswith(('.tar.gz', '.deb', '.rpm', '.pkg.tar.zst')))
                 (dist / 'SHA256SUMS').write_text(''.join(f'{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n' for p in packages))
                 # The signing product id is the same before and after the rename.
                 run('minisign', '-S', '-s', str(root / 'minisign.key'),
                     '-m', str(dist / 'SHA256SUMS'), '-x', str(dist / 'SHA256SUMS.minisig'),
                     '-t', f'rex-linux v{v} SHA256SUMS')
                 if client == 'rex-rune':
-                    # Exercise the eight-package manifest, too.
+                    # Exercise the ten-package manifest, too.
                     manifest = load('release-manifest').generate(dist, v, '0.4.2', '2026-11-10T12:00:00-08:00')
                     assert all(entry['pacman']['name'].startswith('rex-rune-bin-') for entry in manifest['targets'].values())
                     assert all(entry['tarball']['url'].rsplit('/', 1)[1].startswith('rex-linux-') for entry in manifest['targets'].values())

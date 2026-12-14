@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- Linux releases include x86_64 and aarch64 RPMs for Fedora and openSUSE, covered by the signed checksums and build attestations. Settings → Updates directs RPM users to their package manager ([#251](https://github.com/shuv1337/rex-rune/issues/251)).
+
 ### Changed
 
 - Rune advances 89 commits from `1830f3f9` to `8de8c1c3`. While a window is covered, Rune sends routine changes to active screen readers at most once a second without redrawing the window ([#6957](https://github.com/anomalyco/rune/pull/6957)). On X11, new windows request keyboard focus when they appear ([#6970](https://github.com/anomalyco/rune/pull/6970)). On Macs, Rune restores smooth motion when a 120 Hz ProMotion display gets stuck at a lower frame rate ([#6852](https://github.com/anomalyco/rune/pull/6852)).

@@ -94,6 +94,8 @@ Built today. Steps 1 to 5 can run any time; step 6 starts the clock.
     | 0.5.0 | 8: two tarballs, two `.deb`s, `SHA256SUMS`, `latest.json`, and a `.minisig` for each of those two |
     | (after PR U1) | 10: plus `install.sh` and `install.sh.minisig` |
     | (after PR U2) | 14: plus two `.pkg.tar.zst` and their `.sig` files |
+    | 0.8.0 | 16: plus two bridge tarballs for the 0.7.x updater |
+    | 0.21.0 | 18: plus two `.rpm`s |
 
 11. **[Agent] Verify the published release.**
 
@@ -107,12 +109,14 @@ Built today. Steps 1 to 5 can run any time; step 6 starts the clock.
     cd "$work"
     python3 scripts/sign-release.py --tag "$tag" --verify-only
     (cd dist && sha256sum -c SHA256SUMS)
-    for file in dist/*.tar.gz dist/*.deb; do gh attestation verify "$file" --repo "$repo"; done
+    for file in dist/*.tar.gz dist/*.deb dist/*.rpm dist/*.pkg.tar.zst dist/install.sh; do
+      gh attestation verify "$file" --repo "$repo"
+    done
     curl -fsSL "https://github.com/$repo/releases/latest/download/latest.json" |
       python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])'
     ```
 
-    Expect: not a draft, not a prerelease, immutable, the asset count above, every check passing, and the last line printing the new version.
+    Expect: not a draft, not a prerelease, immutable, the asset count above, every check passing, and the last line printing the new version. From v0.21.0, check the `rpm-evidence-*` artifacts for both RPM architectures and the Fedora and openSUSE install and uninstall results.
 12. **[Agent] Check each channel that exists:** section 3 step 3 (after PR U1), section 5 step 2 (after PR U2), section 6 step 2 (after PR U5), section 7 (after PR U4).
 13. **[Agent] Report** the result in a results view. No routine notification.
 

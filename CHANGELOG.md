@@ -9,6 +9,8 @@
 
 ### Fixed
 
+- Context menus close when you switch to another app, along with the outline around what they were opened on. When you return, you can type in the terminal without pressing Escape first. Rename fields, confirmation dialogs, Settings, Commands and the session switcher stay open. Thanks to [@petolofsson](https://github.com/petolofsson) for the fix ([#371](https://github.com/shuv1337/rex-rune/issues/371)).
+- The selected tab stays in view when a tab's title or status word changes in the toolbar or in a workspace slot. Thanks to [@petolofsson](https://github.com/petolofsson) for the fix ([#357](https://github.com/shuv1337/rex-rune/issues/357)).
 - Rex Rune can now connect to SSH gateways that accept Rex commands but have no shell. It asks Rex for the socket without starting a server and can keep the connection open without running a remote command. Thanks to [@bilby91](https://github.com/bilby91) for the fix ([#364](https://github.com/shuv1337/rex-rune/issues/364)).
 
 ## 0.20.0 - 2026-12-12

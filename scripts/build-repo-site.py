@@ -1,20 +1,23 @@
 #!/usr/bin/env python3
 """Stateless Pages repository from the newest five signed immutable releases.
 
-Requires gh, minisign, gpg, Docker (repo-add). No private key enters a container.
+Requires gh, minisign, gpg, rpm, createrepo_c, Docker (repo-add). No private key enters a container.
 --bootstrap publishes only the certificate and an honest not-yet-available page.
 --releases-dir is an offline test fixture: releases.json plus vX.Y.Z directories.
 """
 import argparse
+import gzip
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
 import tempfile
 import time
+import xml.etree.ElementTree as ET
 
 from package_signing import Signer
 
@@ -96,8 +99,8 @@ def select(releases, exclude, require_tag=None):
     selected = []
     for number, tag, names, immutable in candidates[:5]:
         base = package_base(names, tag)
-        required = required_assets(tag, base)
-        if not (required | rpm_assets(tag, base)) <= names or not immutable:
+        required = required_assets(tag, base) | rpm_assets(tag, base)
+        if not required <= names or not immutable:
             raise ValueError(f'{tag}: incomplete or mutable package release')
         selected.append((number, tag, required))
     if require_tag and require_tag not in [tag for _, tag, _ in selected]:
@@ -127,14 +130,68 @@ def verify_release(directory, tag, keys, gpg_home):
     base = package_base(checksums, tag)
     if set(checksums) != release_packages(v, base):
         raise ValueError(f'{tag}: SHA256SUMS does not list exactly this release\'s packages')
-    for a in ARCHES:
-        package = directory / f'{base}-{v}-1-{a}.pkg.tar.zst'
+    packages = {f'{base}-{v}-1-{a}.pkg.tar.zst' for a in ARCHES} | rpm_assets(tag, base)
+    for name in sorted(packages):
+        package = directory / name
         with package.open('rb') as stream:
             digest = hashlib.file_digest(stream, 'sha256').hexdigest()
         if digest != checksums[package.name]:
             raise ValueError(f'{tag}: package checksum mismatch')
+        if package.suffix == '.rpm':
+            continue  # Only the pacman release assets have detached package signatures.
         subprocess.run(['gpg', '--homedir', str(gpg_home), '--batch', '--verify',
                         str(package) + '.sig', str(package)], check=True, capture_output=True)
+
+
+def rpm_repository(site, certificate, signer, releases):
+    """Sign copies only. Release checksums and attestations cover the originals."""
+    if not releases:
+        return
+    with tempfile.TemporaryDirectory(prefix='rex-rpmdb-') as db:
+        rpmkeys = ['rpmkeys', '--dbpath', db]
+        subprocess.run([*rpmkeys, '--import', str(certificate.resolve())], check=True)
+        for a in ARCHES:
+            target = site / 'rpm' / a
+            target.mkdir(parents=True)
+            for v, directory in releases:
+                name = f'rex-rune-{v}-1.{a}.rpm'
+                package = target / name
+                shutil.copyfile(directory / name, package)
+                identity = subprocess.check_output([
+                    'rpm', '-qp', '--qf', '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}.rpm', str(package)
+                ], text=True)
+                if identity != name:
+                    raise ValueError(f'{name}: unexpected RPM identity {identity!r}')
+                signer.sign_rpm(package)
+                # RPM 4 can report success for an unsigned, digest-only package.
+                checked = subprocess.check_output([*rpmkeys, '-Kv', str(package)],
+                                                  env={**os.environ, 'LC_ALL': 'C'}, text=True)
+                if not re.search(r'EdDSA/SHA512 signature.*: OK$', checked, re.I | re.M):
+                    raise ValueError(f'{name}: missing verified RPM signature')
+            subprocess.run(['createrepo_c', '--general-compress-type', 'gz',
+                            '--compress-type', 'gz', str(target)], check=True)
+            # createrepo_c can skip packages and still exit zero.
+            metadata = target / 'repodata'
+            with gzip.open(next(metadata.glob('*-primary.xml.gz'))) as primary:
+                locations = {entry.get('href') for entry in ET.parse(primary).iterfind('.//{*}location')}
+            if locations != {p.name for p in target.glob('*.rpm')}:
+                raise ValueError(f'{a}: incomplete RPM index')
+            signer.sign(metadata / 'repomd.xml', armor=True)
+            shutil.copyfile(certificate, metadata / 'repomd.xml.key')
+
+    for client in ('dnf', 'zypper'):
+        config = site / 'rpm' / client / 'rex-rune.repo'
+        config.parent.mkdir()
+        # Zypper otherwise accepts unsigned packages in a signed repository.
+        extra = 'autorefresh=1\npkg_gpgcheck=1\n' if client == 'zypper' else ''
+        config.write_text(f"""[rex-rune]
+name=Rex Rune
+baseurl=https://pkg.shuv.dev/rpm/$basearch/
+enabled=1
+gpgcheck=1
+repo_gpgcheck=1
+gpgkey=https://pkg.shuv.dev/{CERTIFICATE}
+{extra}""")
 
 
 def landing(site, certificate, tags):
@@ -143,11 +200,15 @@ def landing(site, certificate, tags):
     (site / '.nojekyll').touch()
     (site / 'releases.json').write_text(json.dumps(tags, indent=2) + '\n')
     message = ('Available: ' + ', '.join(tags)) if tags else 'Repository pending the first pacman release. Do not add it to pacman.conf yet.'
+    rpm = ('Signed RPM repository for <a href="rpm/dnf/rex-rune.repo">dnf</a> and '
+           '<a href="rpm/zypper/rex-rune.repo">zypper</a>. '
+           f'<a href="https://github.com/{REPO}/blob/master/docs/install.md#signed-rpm-repository">Check the key and install</a>.'
+           if (site / 'rpm').is_dir() else 'RPM repository pending the first RPM release. Do not add it yet.')
     (site / 'index.html').write_text(f'''<!doctype html><html lang="en"><meta charset="utf-8">
 <title>Rex Rune packages</title><h1>Rex Rune packages</h1><p>{message}</p>
 <p><a href="{CERTIFICATE}">OpenPGP public certificate</a></p>
 <p><a href="https://github.com/{REPO}/blob/master/docs/auto-update-operator-walkthrough.md">Setup, fingerprints and recovery</a></p>
-<p>Signed pacman repository <code>[{REPOSITORY}]</code>: https://pkg.shuv.dev/arch/$arch. The package is <code>rex-rune-bin</code>; it replaces <code>rex-linux-bin</code>, the client's name before it was renamed. APT is not available yet.</p></html>\n''')
+<p>Signed pacman repository <code>[{REPOSITORY}]</code>: https://pkg.shuv.dev/arch/$arch. The package is <code>rex-rune-bin</code>; it replaces <code>rex-linux-bin</code>, the client's name before it was renamed. APT is not available yet.</p><p>{rpm}</p></html>\n''')
 
 
 def list_releases(require_tag):
@@ -219,6 +280,9 @@ def build(site, keys, exclude, releases_dir=None, bootstrap=False, require_tag=N
                 data = path.read_bytes(); path.unlink(); path.write_bytes(data)
                 signer.sign(path)
                 shutil.copy2(str(path) + '.sig', str(path) + '.tar.gz.sig')
+        rpm_repository(site, certificate, signer, [
+            (tag[1:], work / tag) for _, tag, _ in selected if rpm_assets(tag, bases[tag])
+        ])
         landing(site, certificate, [tag for _, tag, _ in selected])
 
 

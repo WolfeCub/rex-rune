@@ -164,10 +164,10 @@ The same command upgrades. `… | sh -s -- --uninstall` removes the install and 
 
 ## 4. The package site and key custody (U2)
 
-The site is **https://pkg.shuv.dev**, with pacman under `arch/$arch` and room for
-APT later. It uses **rex-rune's Pages**, not a second repository: there was no
-existing Pages site to conflict with, and the release job can deploy without a
-cross-repository token. There is no AUR publication.
+The site is **https://pkg.shuv.dev**, with pacman under `arch/$arch` and
+[the signed RPM repository](releases.md#signed-rpm-repository) under
+`rpm/$basearch` after the first RPM release. Both use **rex-rune's Pages**,
+so the release job can deploy without a cross-repository token. There is no AUR publication.
 
 Configured by the agent on 2026-11-10 (PST):
 
@@ -321,12 +321,15 @@ A later `mise run install` creates a source install and shadows the package agai
    The runner signs both databases. **No private key enters a container.**
 4. `pages` deploys the completed artifact. No old site/database state is reused.
    If publication succeeds but the site build fails, do not edit the release;
-   rerun the repository workflow on a release tag containing this implementation:
+   rerun the repository workflow on a trusted tag containing both builders.
+   A tag predating the RPM repository can remove it from Pages. Exclusions
+   apply to both package managers.
 
    ```sh
-   gh workflow run repo.yml --repo shuv1337/rex-rune --ref v0.5.3
+   tag=vX.Y.Z  # Replace with the trusted tag containing both builders.
+   gh workflow run repo.yml --repo shuv1337/rex-rune --ref "$tag"
    # Withdraw a version, without modifying an immutable release:
-   gh workflow run repo.yml --repo shuv1337/rex-rune --ref v0.5.3 -f exclude=0.5.3
+   gh workflow run repo.yml --repo shuv1337/rex-rune --ref "$tag" -f exclude=0.5.3
    ```
 
    A withdrawal requires at least one other eligible version; otherwise the
@@ -424,9 +427,10 @@ Roll forward. Nobody is ever moved down a version automatically.
    ```
 
    The first command is the one that matters; the latest pointer stays editable under immutable releases. If GitHub refuses the second on an immutable release, carry on. Do not delete assets and do not move the tag.
-2. **[Agent] Rebuild the package site without it** (after PR U2): `gh workflow run repo.yml --repo "$repo" --ref "$good" -f exclude="${bad#v}"`. **[User]** approves.
+2. **[Agent] Rebuild the package site without it** using the [rebuild instructions](#publishing-and-rebuilding) and `-f exclude="${bad#v}"`. Choose a trusted tag with both repository builders even if the previous good package predates RPM support.
 3. **What each channel does now:**
    - The notice and the install script see the good version as latest. Installs already on the bad one are offered nothing and are not downgraded. The script says how to go back by hand (`--version`).
+   - dnf and zypper stop offering the withdrawn version on refresh. An installed package stays in place until the user explicitly replaces it.
    - pacman and APT stop offering the bad version. Someone who has it can go back with `sudo pacman -U https://pkg.shuv.dev/arch/$(uname -m)/rex-rune-bin-<good>-1-$(uname -m).pkg.tar.zst` or `sudo apt install rex-rune=<good>`.
    - The tarball self-updater never downgrades. It automatically rolls back failed installation transactions, not completed releases. To deliberately return to an older release, run the verified install script with `--version X.Y.Z`; no **Roll back** button or `--rollback` CLI is shipped.
 4. **[Agent] Prepare the fixed patch release** through section 2. **[User]** approves it. Publishing it marks it latest again.
@@ -488,6 +492,7 @@ A leaked key alone signs nothing useful: the attacker also has to control what g
 - The subkey expires three years after it was made (this one on 2029-11-09 PST). From about 2.5 years in, the release job fails when under 180 days remain, so rotation happens early.
 - **[User]**, offline: add a new signing subkey with the primary key and export the certificate and the new subkey, with the same script as in section 4.
 - **[Agent]:** commit the new certificate, replace the two secrets, and sign the repositories with **both** subkeys during the overlap; drop the old subkey from the secret before it has 180 days left, since the expiry check covers every subkey in CI. Rebuild the site (section 5, step 5).
+- RPM 4 packages carry one signature. The builder selects the last available signing subkey in the certificate. Before switching subkeys, recheck package and metadata verification on both RPM clients and publish instructions to refresh the certificate and metadata trust.
 - **What users must do:** pacman users run the `pacman-key --add` command again; the primary key they signed locally has not changed. APT users get the new certificate with a normal package upgrade, because the `.deb` carries `rex-rune.sources`.
 
 ### The OpenPGP subkey leaks (after PR U2)

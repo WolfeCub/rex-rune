@@ -4,6 +4,7 @@
 
 ### Changed
 
+- Rex Rune negotiates [Rex Server API revisions 0 through 41](docs/server-api41.md). Program resume now explains when Rex could not find the program or found only a different file in its working directory.
 - Rune advances 89 commits from `1830f3f9` to `8de8c1c3`. While a window is covered, Rune sends routine changes to active screen readers at most once a second without redrawing the window ([#6957](https://github.com/anomalyco/rune/pull/6957)). On X11, new windows request keyboard focus when they appear ([#6970](https://github.com/anomalyco/rune/pull/6970)). On Macs, Rune restores smooth motion when a 120 Hz ProMotion display gets stuck at a lower frame rate ([#6852](https://github.com/anomalyco/rune/pull/6852)).
 - Rune advances 154 commits from `b3adba15` to `1830f3f9`. It handles Wayland display loss during shutdown ([#6726](https://github.com/anomalyco/rune/pull/6726)), reduces accessibility work during motion ([#6704](https://github.com/anomalyco/rune/pull/6704), [#6757](https://github.com/anomalyco/rune/pull/6757), [#6820](https://github.com/anomalyco/rune/pull/6820)) and can render headless captures on the CPU when only software OpenGL is available ([#6810](https://github.com/anomalyco/rune/pull/6810)).
 

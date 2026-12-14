@@ -178,6 +178,12 @@ fn bound_below(
 }
 
 impl Recorder {
+    /// The binding a save would replace, if any.
+    #[cfg(test)]
+    pub fn replacing(&self) -> Option<&Binding> {
+        self.replacing.as_ref()
+    }
+
     /// What saving the keys typed so far would do, given the page's `rows`.
     pub fn verdict(&self, rows: &[Row]) -> Verdict {
         if self.chords.is_empty() {
@@ -269,13 +275,37 @@ impl Workspace {
 
     /// Start recording on the Shortcuts row `row`: over its `index`th shown key, or a first
     /// key for a row that has none.
+    /// Whether `action` is a custom action of this computer's config, layered over the host
+    /// on screen: a key recorded for that name runs it there.
+    fn home_row(&self, action: &str) -> bool {
+        let scope = self.keymap_for(self.active).scope;
+        actions::find(action).is_none()
+            && scope.home.is_some_and(|home| {
+                home.iter()
+                    .any(|a| a.name == action && a.kind.as_deref() == Some("lua"))
+            })
+    }
+
+    /// Whether `binding` runs this computer's custom action for the host on screen.
+    fn runs_home(&self, binding: &Binding) -> bool {
+        let scope = self.keymap_for(self.active).scope;
+        matches!(
+            actions::classify_in(binding, scope),
+            actions::Kind::Home { .. }
+        )
+    }
+
     pub fn record_shortcut(&mut self, row: &str, index: Option<usize>, tx: &mut Tx) {
         let rows = self.shortcut_rows();
         let Some(found) = rows.iter().find(|r| r.id() == row && r.recordable) else {
             return;
         };
+        // A row for this computer's action replaces only a key that runs it, never the
+        // host's key for an action of the same name; otherwise it starts unbound.
+        let mine = self.home_row(&found.action);
         let replacing = index
             .and_then(|index| found.shown().nth(index))
+            .filter(|held| !mine || self.runs_home(&held.binding))
             .map(|held| held.binding.clone());
         self.bindings.sequence.clear();
         // The row grows for the recorder: all of it stays on the page.
@@ -438,6 +468,15 @@ impl Workspace {
             return;
         };
         let identity = match &entry.action {
+            // A key recorded for the host's action would run this computer's of that name.
+            Intent::Command(Run::ServerAction(name)) if self.home_row(name) => {
+                let host = self.settings.hosts[self.active].label.clone();
+                self.inform(format!(
+                    "Not recorded: a key for {} would run this computer's action of the same name. Bind it in {host}'s own Rex config, or rename one of the two.",
+                    entry.label
+                ));
+                return;
+            }
             Intent::Command(Run::ServerAction(name) | Run::HomeAction(name)) => {
                 Some((name.clone(), Value::Null))
             }
@@ -461,7 +500,11 @@ impl Workspace {
         match row {
             Some(row) => {
                 let id = row.id();
-                self.record_shortcut(&id, row.shown().next().map(|_| 0), tx);
+                let mine = self.home_row(&row.action);
+                let index = row
+                    .shown()
+                    .position(|held| !mine || self.runs_home(&held.binding));
+                self.record_shortcut(&id, index, tx);
             }
             // An action that needs an argument: its rows, whatever they are bound with.
             None => self.shortcut_filter = TextEdit::new(label),

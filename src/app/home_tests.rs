@@ -1847,3 +1847,56 @@ fn this_computers_rows_need_a_connected_host_and_a_pane() {
     rig.ws.run_home_action("where".into(), None, "palette");
     assert!(home_actions_sent(&rig.host).is_empty());
 }
+
+#[test]
+fn a_recorded_key_always_changes_the_action_the_person_chose() {
+    let mut rig = both_define_shared();
+    let replaced = |ws: &Workspace| {
+        ws.recorder
+            .as_ref()
+            .map(|r| r.replacing().map(|b| b.keys.clone()))
+    };
+    let ctrl_enter = |ws: &mut Workspace, id: &str| {
+        ws.recorder = None;
+        ws.panel = None;
+        ws.picker(false);
+        let at = ws
+            .entries()
+            .iter()
+            .position(|e| e.id.as_deref() == Some(id))
+            .expect(id);
+        ws.panel.as_mut().unwrap().selected = at;
+        ws.edit_selected_shortcut(&mut rune::Tx::default());
+    };
+    // The host's row: a key recorded for `shared` would run this computer's action, so
+    // nothing is recorded and the person is told why.
+    ctrl_enter(&mut rig.ws, "server:shared");
+    assert!(rig.ws.recorder.is_none());
+    assert!(rig.ws.notices.iter().any(|n| n.text
+        == "Not recorded: a key for Shared on devbox would run this computer's action of the same name. Bind it in devbox's own Rex config, or rename one of the two."));
+    assert!(rig.ws.settings.recorded_shortcuts.is_empty());
+    // This computer's row replaces its own Ctrl E, never devbox's Ctrl J.
+    ctrl_enter(&mut rig.ws, "local:shared");
+    assert_eq!(replaced(&rig.ws), Some(Some(vec!["ctrl+e".to_owned()])));
+
+    // The Settings row behaves the same, whichever of its keys is chosen.
+    let row = rig
+        .ws
+        .shortcut_rows()
+        .into_iter()
+        .find(|row| row.action == "shared")
+        .unwrap();
+    let keys: Vec<_> = row.shown().map(|held| held.binding.keys.clone()).collect();
+    let at = |key: &str| keys.iter().position(|k| k[0] == key).expect(key);
+    let mut tx = rune::Tx::default();
+    rig.ws
+        .record_shortcut(&row.id(), Some(at("ctrl+j")), &mut tx);
+    assert_eq!(replaced(&rig.ws), Some(None), "devbox's key is left alone");
+    rig.ws
+        .record_shortcut(&row.id(), Some(at("ctrl+e")), &mut tx);
+    assert_eq!(replaced(&rig.ws), Some(Some(vec!["ctrl+e".to_owned()])));
+    // A host action with no namesake here records as before.
+    let (mut rig, _) = layered();
+    ctrl_enter(&mut rig.ws, "server:ronly");
+    assert_eq!(replaced(&rig.ws), Some(Some(vec!["ctrl+j".to_owned()])));
+}

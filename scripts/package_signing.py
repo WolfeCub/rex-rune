@@ -41,6 +41,8 @@ class Signer:
                 if fpr not in [line.split(':')[9] for line in public if line.startswith('fpr:')]:
                     raise ValueError('Subkey not in committed public certificate')
                 self.subkeys.append(fpr)
+                # RPM uses the last available signing subkey.
+                self.rpm_key_created = int(fields[5])
             if not self.subkeys:
                 raise ValueError('No usable signing subkey')
         except BaseException:
@@ -64,7 +66,10 @@ class Signer:
                  input=(self.password + '\n').encode())
         self.run('--verify', signature, str(path))
 
-    def sign_rpm(self, path):
+    def sign_rpm(self, path, build_time):
+        # Keep Ed25519 signatures stable across rebuilds. A replacement subkey
+        # can be newer than an older RPM still in the five-release window.
+        timestamp = max(build_time, self.rpm_key_created)
         # rpmsign feeds the header to gpg on stdin. Keep its passphrase out of
         # argv and the environment, in a mode-0600 file inside the private home.
         with tempfile.NamedTemporaryFile(dir=self.home) as password:
@@ -73,9 +78,11 @@ class Signer:
             subprocess.run([
                 'rpmsign', '--addsign',
                 '--define', '__gpg /usr/bin/gpg',
+                '--define', f'_gpg_path {self.home}',
                 '--define', f'_gpg_name {self.subkeys[-1]}!',
                 '--define', '_gpg_digest_algo sha512',
-                '--define', f'_gpg_sign_cmd_extra_args --batch --pinentry-mode loopback --passphrase-file {password.name}',
+                '--define', f'_gpg_sign_cmd_extra_args --batch --pinentry-mode loopback '
+                            f'--passphrase-file {password.name} --faked-system-time {timestamp}!',
                 str(path),
             ], env={**os.environ, 'GNUPGHOME': str(self.home)}, check=True)
 

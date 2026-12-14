@@ -124,6 +124,21 @@ class SelectionTests(unittest.TestCase):
             assert not (site / 'rpm').exists()
             self.assertIn('RPM repository pending', (site / 'index.html').read_text())
 
+    def test_pages_budget_includes_all_site_files(self):
+        with tempfile.TemporaryDirectory() as temp:
+            site = Path(temp)
+            certificate = ROOT / 'packaging/keys' / site_builder.CERTIFICATE
+            (site / 'rpm').mkdir()
+            # A sparse file exercises the real limit without allocating 900 MB.
+            site_builder.landing(site, certificate, [])
+            overhead = sum(p.stat().st_size for p in site.iterdir() if p.is_file())
+            with (site / 'rpm/package.rpm').open('wb') as package:
+                package.truncate(site_builder.PAGES_BUDGET - overhead)
+                site_builder.landing(site, certificate, [])
+                package.truncate(site_builder.PAGES_BUDGET - overhead + 1)
+                with self.assertRaisesRegex(ValueError, '900,000,001 bytes.*900,000,000 byte budget'):
+                    site_builder.landing(site, certificate, [])
+
     def test_rpm_generation_requires_and_downloads_both_assets(self):
         before = release('v0.20.1')
         after = release('v0.20.2')
@@ -214,7 +229,7 @@ def main():
                 metadata.append({'tag_name': 'v' + v, 'draft': False, 'prerelease': False, 'immutable': True,
                                  'assets': [{'name': p.name} for p in dist.iterdir()]})
             (releases / 'releases.json').write_text(json.dumps(metadata))
-            for label, exclude in (('old', '99.0.1,99.0.2'), ('new', '99.0.2'), ('newer', '')):
+            for label, exclude in (('old', '99.0.1,99.0.2'), ('new', '99.0.2'), ('newer', ''), ('rebuilt', '')):
                 subprocess.run(['python3', str(SCRIPTS / 'build-repo-site.py'), '--site', str(root / label),
                                 '--keys-dir', str(keys), '--releases-dir', str(releases), '--exclude', exclude], env=sign_env, check=True)
             assert not (root / 'old/rpm').exists()
@@ -224,6 +239,14 @@ def main():
                 assert len(list(target.glob('*.rpm'))) == 2
                 assert len(list((root / 'new/rpm' / a).glob('*.rpm'))) == 1
                 assert (target / 'repodata/repomd.xml.asc').is_file()
+                rebuilt = root / 'rebuilt/rpm' / a
+                for rpm in target.glob('*.rpm'):
+                    assert rpm.read_bytes() == (rebuilt / rpm.name).read_bytes(), rpm.name
+                # The compressed primary index includes every RPM digest and file mtime.
+                primary_xml = next((target / 'repodata').glob('*-primary.xml.gz'))
+                other = next((rebuilt / 'repodata').glob('*-primary.xml.gz'))
+                assert hashlib.sha256(primary_xml.read_bytes()).digest() == hashlib.sha256(other.read_bytes()).digest()
+                print(f'PASS: {a} identical RPM copies and primary index across two site builds')
             # Invalid upstream content must fail BEFORE creating any database.
             damaged = releases / 'v99.0.2/rex-rune-bin-99.0.2-1-x86_64.pkg.tar.zst'
             original = damaged.read_bytes(); damaged.write_bytes(original + b'tamper')

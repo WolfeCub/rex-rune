@@ -39,6 +39,7 @@ def version(tag):
 # from rex-linux: every pacman.conf that has it reads [rex-linux] and fetches rex-linux.db.
 REPOSITORY = 'rex-linux'
 CERTIFICATE = 'rex-linux-archive-key.asc'
+PAGES_BUDGET = 900_000_000  # Leave headroom below the 1 GB Pages limit.
 # Releases also keep their signing product id (scripts/sign-release.py).
 PRODUCT = 'rex-linux'
 
@@ -157,12 +158,15 @@ def rpm_repository(site, certificate, signer, releases):
                 name = f'rex-rune-{v}-1.{a}.rpm'
                 package = target / name
                 shutil.copyfile(directory / name, package)
-                identity = subprocess.check_output([
-                    'rpm', '-qp', '--qf', '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}.rpm', str(package)
-                ], text=True)
+                identity, build_time = subprocess.check_output([
+                    'rpm', '-qp', '--qf', '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}.rpm %{BUILDTIME}', str(package)
+                ], text=True).split()
                 if identity != name:
                     raise ValueError(f'{name}: unexpected RPM identity {identity!r}')
-                signer.sign_rpm(package)
+                stamp = int(build_time)
+                signer.sign_rpm(package, stamp)
+                # createrepo_c records the RPM file mtime in primary.xml.
+                os.utime(package, (stamp, stamp))
                 # RPM 4 can report success for an unsigned, digest-only package.
                 checked = subprocess.check_output([*rpmkeys, '-Kv', str(package)],
                                                   env={**os.environ, 'LC_ALL': 'C'}, text=True)
@@ -183,7 +187,8 @@ def rpm_repository(site, certificate, signer, releases):
         config = site / 'rpm' / client / 'rex-rune.repo'
         config.parent.mkdir()
         # Zypper otherwise accepts unsigned packages in a signed repository.
-        extra = 'autorefresh=1\npkg_gpgcheck=1\n' if client == 'zypper' else ''
+        extra = ('type=rpm-md\nautorefresh=1\npkg_gpgcheck=1\n' if client == 'zypper'
+                 else 'metadata_expire=1h\n')
         config.write_text(f"""[rex-rune]
 name=Rex Rune
 baseurl=https://pkg.shuv.dev/rpm/$basearch/
@@ -209,6 +214,11 @@ def landing(site, certificate, tags):
 <p><a href="{CERTIFICATE}">OpenPGP public certificate</a></p>
 <p><a href="https://github.com/{REPO}/blob/master/docs/auto-update-operator-walkthrough.md">Setup, fingerprints and recovery</a></p>
 <p>Signed pacman repository <code>[{REPOSITORY}]</code>: https://pkg.shuv.dev/arch/$arch. The package is <code>rex-rune-bin</code>; it replaces <code>rex-linux-bin</code>, the client's name before it was renamed. APT is not available yet.</p><p>{rpm}</p></html>\n''')
+
+    size = sum(path.stat().st_size for path in site.rglob('*') if path.is_file())
+    if size > PAGES_BUDGET:
+        raise ValueError(f'Pages site is {size:,} bytes, above the {PAGES_BUDGET:,} byte budget. '
+                         'Reduce the release window before deploying.')
 
 
 def list_releases(require_tag):

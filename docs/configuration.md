@@ -235,6 +235,20 @@ toolbar is visible, including on hover and in the macOS title row. The switch
 is off by default and is saved locally as `interface.hide_toolbar_buttons: true`
 only when on.
 
+On Linux, **Settings → Interface → Appearance → Rounded window corners**
+uses a continuous 10 pt curve on all four corners of a floating window, so
+the window agrees with the rounded panes inside it. The corners stay square
+when the window is maximized, full screen or reported as tiled by the window
+manager, as sway reports its tiles. A tiling compositor that does not report
+tiling gets rounded tiles. The desktop has to show what is
+behind the corners: every Wayland compositor does. On X11 the corners are
+rounded only while a compositing manager runs (Rex asks again each time the
+window comes forward) and only with a graphics driver that offers a
+transparent X11 surface; otherwise the window stays square in its own colour.
+The switch is off by default and is not offered on macOS or Windows, which
+shape their own windows. Rex saves `interface.rounded_window_corners: true`
+locally only when you turn it on.
+
 **Window buttons** on Linux follow the desktop's button layout; there is no setting
 in Rex. The toolbar ends in Close alone by default. Where the desktop's Settings
 portal answers GNOME's `org.gnome.desktop.wm.preferences` `button-layout` (GNOME

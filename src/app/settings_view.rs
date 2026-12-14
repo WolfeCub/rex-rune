@@ -127,6 +127,27 @@ fn appearance(s: &Workspace, percent: i32) -> El {
                 })
             }),
     ));
+    if super::platform::chrome::ROUND_WINDOW && s.own_frame {
+        const LABEL: &str = "Rounded window corners";
+        rows.push(setting(
+            LABEL,
+            "Square when maximized, full screen or tiled, and on X11 without a compositor.",
+            Switch::new(s.settings.interface.rounded_window_corners)
+                .flat()
+                .label(LABEL)
+                .hide_label()
+                .on_toggle_tx(|s: &mut Workspace, tx: &mut Tx| {
+                    let rounded = &mut s.settings.interface.rounded_window_corners;
+                    *rounded = !*rounded;
+                    tx.set_window_transparent(*rounded);
+                    s.check_compositing();
+                    s.save();
+                    tx.instant();
+                })
+                .build(palette().kit())
+                .key("rounded-window-corners"),
+        ));
+    }
     let dirs = rex_rune::platform::dirs::themes_dir_for(&s.settings_path);
     let folder = super::downloads::tilde_in(&dirs, Some(&rex_rune::platform::dirs::home()));
     let colour = rgb(if super::settings_nav::will_mark(CUSTOM) {

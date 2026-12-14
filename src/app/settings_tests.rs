@@ -422,6 +422,48 @@ fn scroll_to_close_setting(rt: &mut Runtime<Workspace>) {
 }
 
 #[test]
+fn rounded_window_corners_are_searchable_and_save_locally() {
+    let mut rt = settings_at(SettingsSection::Interface, 1., (640., 480.));
+    let key = "rounded-window-corners";
+    assert!(!rt.state.settings.interface.rounded_window_corners);
+    if !crate::app::platform::chrome::ROUND_WINDOW {
+        assert!(!has(&rt, key));
+        return;
+    }
+    let requests = capture_host(&mut rt.state, 0);
+    rt.update(|s, _| {
+        s.settings_nav.search.text = "window corners".into();
+        s.settings_search_changed();
+    });
+    let hit = rt
+        .state
+        .settings_nav
+        .hits()
+        .iter()
+        .position(|h| h.label == "Rounded window corners")
+        .unwrap();
+    rt.update(|s, tx| s.open_settings_hit(hit, tx));
+    settle(&mut rt);
+    let saved = |rt: &Runtime<Workspace>| {
+        relaunch(&rt.state)
+            .settings
+            .interface
+            .rounded_window_corners
+    };
+    click(&mut rt, key);
+    settle(&mut rt);
+    assert!(saved(&rt));
+    rt.update(|_, tx| tx.focus(key, true));
+    settle(&mut rt);
+    press(&mut rt, Key::Text(" ".into()));
+    assert!(!saved(&rt));
+    let disk: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&rt.state.settings_path).unwrap()).unwrap();
+    assert!(disk["interface"].get("rounded_window_corners").is_none());
+    assert!(requests.is_empty());
+}
+
+#[test]
 fn closing_preference_is_searchable_and_saves_each_choice_locally() {
     let mut rt = settings_at(SettingsSection::Interface, 1., (640., 480.));
     let requests = capture_host(&mut rt.state, 0);

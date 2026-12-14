@@ -161,6 +161,9 @@ pub struct Workspace {
     /// What the window system said of the window when the view last ran: whether it is
     /// maximized, and whether it can minimize and maximize.
     pub window_state: std::cell::Cell<super::window_controls::WindowState>,
+    /// Whether the desktop shows what is behind a rounded window's corners
+    /// (`platform::chrome::composited`), as last asked. Only Rounded window corners reads it.
+    pub window_composited: bool,
     /// The blink of the cursor that has the keyboard, steady unless Blink speed is set.
     pub cursor_blink: super::cursor_blink::CursorBlink,
     /// The Blink cycle field on the Terminal page, shown under Custom.
@@ -467,6 +470,7 @@ impl Workspace {
             own_frame: cfg!(test) || super::platform::chrome::OWN_FRAME,
             window_buttons: Default::default(),
             window_state: Default::default(),
+            window_composited: true,
             cursor_blink: Default::default(),
             blink_cycle_input: Default::default(),
             #[cfg(test)]
@@ -1218,11 +1222,30 @@ impl Workspace {
         );
     }
 
+    /// Whether the window is drawn with rounded corners while it floats: the setting, where
+    /// Rex draws the frame on a desktop that can show the desktop behind the corners.
+    pub fn rounds_window(&self) -> bool {
+        super::platform::chrome::ROUND_WINDOW
+            && self.own_frame
+            && self.settings.interface.rounded_window_corners
+            && self.window_composited
+    }
+
+    /// Asks the desktop again whether rounded corners can show what is behind them. A
+    /// compositing manager can start or stop while Rex runs, so this is asked whenever the
+    /// window comes forward, and only while the setting is on.
+    pub fn check_compositing(&mut self) {
+        if super::platform::chrome::ROUND_WINDOW && self.settings.interface.rounded_window_corners {
+            self.window_composited = super::platform::chrome::composited();
+        }
+    }
+
     pub fn window_focus(&mut self, focused: bool) {
         self.window_focused = focused;
         self.bindings.sequence.clear();
         if focused {
             self.reload_shortcuts();
+            self.check_compositing();
         } else {
             self.bindings.consumed.clear();
             self.forwarded.clear();

@@ -42,6 +42,9 @@ pub enum CloseConfirm {
 #[serde(default)]
 pub struct InterfaceConfig {
     pub toolbar: ToolbarBehavior,
+    /// Round the corners of a floating window where Rex draws its own frame (Linux).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub rounded_window_corners: bool,
     /// Omit app buttons from the toolbar while keeping tabs and status.
     #[serde(
         skip_serializing_if = "std::ops::Not::not",
@@ -92,6 +95,7 @@ impl Default for InterfaceConfig {
     fn default() -> Self {
         Self {
             toolbar: ToolbarBehavior::default(),
+            rounded_window_corners: false,
             hide_toolbar_buttons: false,
             close_confirm: CloseConfirm::default(),
             tabs_fill_available_space: false,

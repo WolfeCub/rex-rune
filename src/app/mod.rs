@@ -157,14 +157,24 @@ pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
     // Device pixels per point, so terminal box drawing lands on whole pixels.
     let mut toasts = dialogs::toasts(s, viewport);
     body = body.child(panes::area(s, cx.env().scale * scale, &mut toasts));
+    // A floating window only: one that is maximized, full screen or tiled against an edge
+    // stays square, as does one whose corners the desktop would show as black.
+    let rounded = s.rounds_window()
+        && !maximized
+        && !full_screen
+        && !cx.tiled_edges().is_some_and(|edges| edges.any());
     let mut root = el()
         .key("root")
         .absolute(0., 0.)
         .size(viewport[0], viewport[1])
         .origin(0., 0.)
         .scale(scale)
-        .scale_motion(STILL)
-        .fill(rgb(ground()));
+        .scale_motion(STILL);
+    // A rounded window paints the ground once, on the element that is clipped: a second
+    // fill under the same curve would make its antialiased edge more opaque.
+    if !rounded {
+        root = root.fill(rgb(ground()));
+    }
     root = root.child(
         col()
             .absolute(0., 0.)
@@ -292,6 +302,13 @@ pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
                 })
         }))
         .child(root);
+    if rounded {
+        // Outside the interface zoom, so the radius is in window points. The resize bands
+        // are added after this and stay rectangular.
+        window = window
+            .continuous_corners()
+            .clip_rounded(platform::chrome::WINDOW_RADIUS);
+    }
     let hover =
         s.settings.interface.toolbar == rex_rune::settings::interface::ToolbarBehavior::OnHover;
     if hover {
@@ -492,6 +509,7 @@ pub fn run(
         None => Settings::load_default()?,
     };
     let size = options.startup_size(&settings);
+    let transparent = platform::chrome::ROUND_WINDOW && settings.interface.rounded_window_corners;
     let (family, fallbacks) = options.fonts(&settings);
     let fonts = fonts::launch(family, fallbacks);
     // Before any window exists: Rune keeps the first id it is given.
@@ -536,6 +554,7 @@ pub fn run(
             workspace.restart = restart_request;
             workspace.sounds = sounds;
             workspace.font_catalog();
+            workspace.check_compositing();
             match recovery_notice {
                 Some(StartupNotice::Error(notice)) => workspace.notify(notice),
                 Some(StartupNotice::Info(notice)) => workspace.inform(notice),
@@ -549,6 +568,7 @@ pub fn run(
         .window_options(
             rune::WindowOptions::default()
                 .borderless(platform::chrome::OWN_FRAME)
+                .transparent(transparent)
                 .min_size((640., 480.)),
         )
         .on_ime(input::on_ime)

@@ -23,7 +23,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from private_sockets import SWAY, exit_on_sigterm, socket_dir
+from private_sockets import SWAY, exit_on_sigterm, ignore_sigterm, socket_dir
 from restart_after_update import base_env, binary, check_all
 
 # One WAYLAND_DEBUG=client request line: "[time]  -> xdg_toplevel#45.destroy()".
@@ -54,13 +54,15 @@ def main():
         # No Xwayland: it would reserve a display socket in the shared /tmp/.X11-unix.
         (private / "sway.conf").write_text(
             "xwayland disable\noutput HEADLESS-1 resolution 1280x800\n")
-        with (private / "sway.log").open("w") as log:
-            sway = subprocess.Popen(
-                ["sway", "-c", str(private / "sway.conf")],
-                env=dict(env, WLR_BACKENDS="headless", WLR_LIBINPUT_NO_DEVICES="1",
-                         WLR_RENDERER="pixman"),
-                stdout=log, stderr=subprocess.STDOUT)
+        sway = None
         try:
+            with (private / "sway.log").open("w") as log:
+                sway = subprocess.Popen(
+                    ["sway", "-c", str(private / "sway.conf")],
+                    env=dict(env, WLR_BACKENDS="headless", WLR_LIBINPUT_NO_DEVICES="1",
+                             WLR_RENDERER="pixman"),
+                    stdout=log, stderr=subprocess.STDOUT)
+
             def sockets():
                 return [p.name for p in runtime.iterdir()
                         if p.name.startswith("wayland-") and not p.name.endswith(".lock")]
@@ -86,12 +88,14 @@ def main():
 
             check_all(run, private, "wayland")
         finally:
-            sway.terminate()
-            try:
-                sway.wait(10)
-            except subprocess.TimeoutExpired:
-                sway.kill()
-                sway.wait()
+            ignore_sigterm()
+            if sway is not None:
+                sway.terminate()
+                try:
+                    sway.wait(10)
+                except subprocess.TimeoutExpired:
+                    sway.kill()
+                    sway.wait()
 
 
 if __name__ == "__main__":

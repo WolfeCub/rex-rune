@@ -32,6 +32,7 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -40,7 +41,7 @@ import time
 SCRIPTS = Path(__file__).resolve().parent
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
-from private_sockets import SWAY, exit_on_sigterm, socket_dir
+from private_sockets import SWAY, exit_on_sigterm, ignore_sigterm, socket_dir
 from private_xvfb import start_xvfb
 
 ROOT = SCRIPTS.parent
@@ -227,6 +228,8 @@ class Fixture:
                            "--window-size", size], "client", extra)
 
     def close(self):
+        # Back to the previous handler afterwards, for the next desktop.
+        previous = ignore_sigterm()
         for process in reversed(self.processes):
             if process.poll() is None:
                 process.terminate()
@@ -239,6 +242,7 @@ class Fixture:
         for log in self.logs:
             log.close()
         self.folders.close()
+        signal.signal(signal.SIGTERM, previous)
 
 
 def right_x(width, index, count):

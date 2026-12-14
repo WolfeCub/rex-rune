@@ -48,6 +48,12 @@ def exit_on_sigterm():
     signal.signal(signal.SIGTERM, stop)
 
 
+def ignore_sigterm():
+    """Ignore SIGTERM from here on, so a teardown always stops every child and removes its
+    folder. Returns the handler it replaced."""
+    return signal.signal(signal.SIGTERM, signal.SIG_IGN)
+
+
 @contextlib.contextmanager
 def socket_dir(preferred, names, prefix="rex-"):
     """The folder to make the sockets `names` (paths relative to it) in.

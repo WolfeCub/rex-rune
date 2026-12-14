@@ -37,7 +37,7 @@ controls_only = parser.parse_args().controls_only
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
-from private_sockets import exit_on_sigterm, socket_dir
+from private_sockets import exit_on_sigterm, ignore_sigterm, socket_dir
 BINARY = os.environ.get("REX_BIN", str(ROOT / "target/release/rex-rune"))
 evidence = Path.home() / ".cache/agent-ws/rex-m33-controls"
 evidence.mkdir(parents=True, exist_ok=True)
@@ -92,7 +92,14 @@ for name in ("home", "config", "state", "cache", "captures"):
 # The session bus, the AT-SPI bus its launcher starts and the two Rex servers. Closed at exit,
 # after the `finally` below has stopped every process.
 folders = contextlib.ExitStack()
-atexit.register(folders.close)
+
+
+def close_folders():
+    ignore_sigterm()
+    folders.close()
+
+
+atexit.register(close_folders)
 exit_on_sigterm()
 runtime = folders.enter_context(socket_dir(
     work / "runtime", ("bus", "server-0.sock", "server-1.sock", "at-spi/bus_999"), "rex-m33-"))
@@ -481,6 +488,7 @@ try:
         "native_clipboard": "not used", "pty_input_hex": [data.hex() for data in received]}, indent=2))
     print("PASS 640x480 current host and disconnected last-reported facts; both PTYs empty; no native clipboard", flush=True)
 finally:
+    ignore_sigterm()
     (work / "stop").touch()
     if desk:
         desk.close()

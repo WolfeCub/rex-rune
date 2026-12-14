@@ -1023,7 +1023,9 @@ fn merge_settings(
             }
         }
     }
+    let font_before = typography::saved_font(disk).cloned();
     merge_object(disk, &base, &next);
+    typography::merge_face(disk, font_before.as_ref(), &base, &next);
     // One choice in two keys. Otherwise a window picking Sidebar from Top
     // could keep another window's By state bit (absent in both base and next).
     const TAB_POSITION: [&str; 2] = ["vertical_tabs", "tabs_by_state"];

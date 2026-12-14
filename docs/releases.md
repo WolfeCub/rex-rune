@@ -183,6 +183,8 @@ must pass before either manual signing or publication; it never sees secrets.
 `scripts/test-release.py` pins both embedded keys to `packaging/keys/` and tests
 installer tampering along with the two metadata signatures.
 
+nFPM 2.49.2 records the RPM's `rex-linux` symlink with mode 0 whatever `file_info` says. rpm neither checks nor sets a symlink's mode, so the installed link is an ordinary one and `rpm -V` stays clean; `rpm -qlv` shows `l---------` and rpmlint warns `zero-perms`. Drop `file_info` from the symlink entry once nFPM keeps the mode.
+
 The compatibility baseline is the build distribution, not just CPU architecture: current official binaries require glibc 2.39+. Build on an older supported distribution if changing this baseline; do not describe newer-host builds as compatible with older glibc. Runtime-loaded graphics/windowing dependencies are listed explicitly in the Debian package in addition to linked dependencies resolved by `dpkg-shlibdeps`.
 
 ## Manual or offline signing

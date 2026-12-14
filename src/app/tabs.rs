@@ -762,15 +762,7 @@ impl Workspace {
     pub(super) fn confirmed_tab_close(&mut self, target: &TabTarget, payload: Value, hold: Hold) {
         let close = |s: &mut Self, mut payload: Value| {
             payload["session_id"] = json!(target.session);
-            s.send(
-                target.host,
-                HostCommand::Close {
-                    kind: HumanClose::Tab,
-                    payload,
-                    epoch: hold.epoch,
-                    undo_for_secs: hold.undo_for_secs,
-                },
-            );
+            s.send_close(target.host, HumanClose::Tab, payload, hold);
         };
         let Some(named) = payload.get("window_ids").and_then(Value::as_array) else {
             close(self, payload);

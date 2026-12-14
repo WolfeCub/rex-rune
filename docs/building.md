@@ -342,10 +342,11 @@ names, so point it at a disposable one.
   reason, then unregisters and deletes the copy. It never answers the system
   permission prompt, and macOS keeps a notification entry for each throwaway id.
   See the [M11 record](parity-2026-11/M11-macos-notifications.md).
-- `font-metrics-x11.py`: private-server/Xvfb font-metrics acceptance: live +20%
-  height/spacing, owned versus unowned resize behavior, real PTY mouse coordinates
-  and synthetic grid captures. Set `REX_BIN` to the release build; never touches
-  the daily server/display/clipboard.
+- `font-metrics-x11.py`: private-server/Xvfb font-metrics acceptance: a terminal
+  font chosen in Settings giving the open pane and its PTY the grid a launch with
+  that family gets (#358), live +20% height/spacing, owned versus unowned resize
+  behavior, real PTY mouse coordinates and synthetic grid captures. Set `REX_BIN`
+  to a debug or release build; never touches the daily server/display/clipboard.
 - `process-cwd-contract.py`: private-server process-directory and
   missing-directory fallback checks without OSC 7; set `REX_BIN` to also check
   keyboard/pane-menu splits and new tabs through the real client on X11. Keeps

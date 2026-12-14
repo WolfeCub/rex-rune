@@ -38,6 +38,8 @@ for arch in x86_64 aarch64; do
     if command -v rpmlint >/dev/null; then
         # Keep the report alongside the payload comparison. Duplicate license texts stay
         # with their respective dependencies, and the release binary stays unchanged.
+        # Expected: W: zero-perms for the rex-linux symlink (nFPM writes mode 0) and
+        # E: not-listed-as-documentation for license files kept beside the .deb's layout.
         rpmlint "$package" || echo "rpmlint reported findings (status $?)"
     fi
 done

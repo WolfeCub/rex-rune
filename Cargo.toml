@@ -19,12 +19,18 @@ ui = [
     "dep:objc2-foundation",
     "dep:objc2-user-notifications",
     "dep:block2",
+    "dep:x11rb",
 ]
 
 # Desktop notifications over D-Bus on Linux and the BSDs. Keep our Tokio zbus 6
 # separate from Rune's async-io zbus 5.
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 zbus = { version = "6", default-features = false, features = ["tokio", "proxy"], optional = true }
+
+# Asks whether an X11 compositing manager runs, for Rounded window corners. Already in the
+# graph through Rune and arboard; the pure-Rust connection needs no feature.
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = { version = "0.13", default-features = false, optional = true }
 
 # Desktop notifications through the notification centre on macOS.
 [target.'cfg(target_os = "macos")'.dependencies]

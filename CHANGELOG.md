@@ -2,17 +2,24 @@
 
 ## Unreleased
 
+## 0.20.1 - 2026-12-14
+
+Rex Rune now connects to Rex-only SSH gateways and skips Mullvad relays in **Add host**. Context menus close when you switch apps, and the selected tab stays in view as titles change.
+
+If an older client was running when you upgraded, quit and reopen Rex Rune once to use 0.20.1. Your server sessions keep running.
+
 ### Changed
 
 - Rune advances 89 commits from `1830f3f9` to `8de8c1c3`. While a window is covered, Rune sends routine changes to active screen readers at most once a second without redrawing the window ([#6957](https://github.com/anomalyco/rune/pull/6957)). On X11, new windows request keyboard focus when they appear ([#6970](https://github.com/anomalyco/rune/pull/6970)). On Macs, Rune restores smooth motion when a 120 Hz ProMotion display gets stuck at a lower frame rate ([#6852](https://github.com/anomalyco/rune/pull/6852)).
-- Rune advances 154 commits from `b3adba15` to `1830f3f9`. It handles Wayland display loss during shutdown ([#6726](https://github.com/anomalyco/rune/pull/6726)), reduces accessibility work during motion ([#6704](https://github.com/anomalyco/rune/pull/6704), [#6757](https://github.com/anomalyco/rune/pull/6757), [#6820](https://github.com/anomalyco/rune/pull/6820)) and can render headless captures on the CPU when only software OpenGL is available ([#6810](https://github.com/anomalyco/rune/pull/6810)).
+- Rune advances 154 commits from `b3adba15` to `1830f3f9`. It handles Wayland display loss during shutdown ([#6726](https://github.com/anomalyco/rune/pull/6726)), reduces accessibility work during motion ([#6704](https://github.com/anomalyco/rune/pull/6704), [#6757](https://github.com/anomalyco/rune/pull/6757), [#6820](https://github.com/anomalyco/rune/pull/6820)) and can render headless captures on the CPU when only software OpenGL is available ([#6810](https://github.com/anomalyco/rune/pull/6810), [#370](https://github.com/shuv1337/rex-rune/pull/370)).
 
 ### Fixed
 
-- **Add host** no longer lists Mullvad exit nodes or checks them for a Rex server. With the Mullvad add-on, Tailscale reports hundreds of relays as online machines. Your own exit nodes still appear. Thanks to [@Jabbslad](https://github.com/Jabbslad) for the fix ([#376](https://github.com/shuv1337/rex-rune/issues/376)).
-- Context menus close when you switch to another app, along with the outline around what they were opened on. When you return, you can type in the terminal without pressing Escape first. Rename fields, confirmation dialogs, Settings, Commands and the session switcher stay open. Thanks to [@petolofsson](https://github.com/petolofsson) for the fix ([#371](https://github.com/shuv1337/rex-rune/issues/371)).
-- The selected tab stays in view when a tab's title or status word changes in the toolbar or in a workspace slot. Thanks to [@petolofsson](https://github.com/petolofsson) for the fix ([#357](https://github.com/shuv1337/rex-rune/issues/357)).
-- Rex Rune can now connect to SSH gateways that accept Rex commands but have no shell. It asks Rex for the socket without starting a server and can keep the connection open without running a remote command. Thanks to [@bilby91](https://github.com/bilby91) for the fix ([#364](https://github.com/shuv1337/rex-rune/issues/364)).
+- If Rex Rune opens in the background, it waits for keyboard focus before highlighting the active pane or letting terminal programs copy text to your clipboard ([#378](https://github.com/shuv1337/rex-rune/pull/378)).
+- **Add host** no longer lists Mullvad exit nodes or checks them for a Rex server. With the Mullvad add-on, Tailscale reports hundreds of relays as online machines. Your own exit nodes still appear. Thanks to [@Jabbslad](https://github.com/Jabbslad) for the fix ([#376](https://github.com/shuv1337/rex-rune/issues/376), [#383](https://github.com/shuv1337/rex-rune/pull/383)).
+- Context menus close when you switch to another app, along with the outline around what they were opened on. When you return, you can type in the terminal without pressing Escape first. Rename fields, confirmation dialogs, Settings, Commands and the session switcher stay open. Thanks to [@petolofsson](https://github.com/petolofsson) for the fix ([#371](https://github.com/shuv1337/rex-rune/issues/371), [#372](https://github.com/shuv1337/rex-rune/pull/372)).
+- The selected tab stays in view when a tab's title or status word changes in the toolbar or in a workspace slot. Thanks to [@petolofsson](https://github.com/petolofsson) for the fix ([#357](https://github.com/shuv1337/rex-rune/issues/357), [#372](https://github.com/shuv1337/rex-rune/pull/372)).
+- Rex Rune can now connect to SSH gateways that accept Rex commands but have no shell. It asks Rex for the socket without starting a server and can keep the connection open without running a remote command. Thanks to [@bilby91](https://github.com/bilby91) for the fix ([#364](https://github.com/shuv1337/rex-rune/issues/364), [#369](https://github.com/shuv1337/rex-rune/pull/369)).
 
 ## 0.20.0 - 2026-12-12
 

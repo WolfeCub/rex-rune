@@ -37,7 +37,7 @@ controls_only = parser.parse_args().controls_only
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
-from private_sockets import socket_dir
+from private_sockets import exit_on_sigterm, socket_dir
 BINARY = os.environ.get("REX_BIN", str(ROOT / "target/release/rex-rune"))
 evidence = Path.home() / ".cache/agent-ws/rex-m33-controls"
 evidence.mkdir(parents=True, exist_ok=True)
@@ -93,6 +93,7 @@ for name in ("home", "config", "state", "cache", "captures"):
 # after the `finally` below has stopped every process.
 folders = contextlib.ExitStack()
 atexit.register(folders.close)
+exit_on_sigterm()
 runtime = folders.enter_context(socket_dir(
     work / "runtime", ("bus", "server-0.sock", "server-1.sock", "at-spi/bus_999"), "rex-m33-"))
 for name in list(os.environ):

@@ -6,12 +6,14 @@ dbus-daemon stops with "Socket name too long" and sway crashes. `socket_dir` kee
 fixture's own folder when every socket it will make there fits, and otherwise makes a short
 folder of its own under /tmp, following docs/test-fixtures.md: an exclusive new name
 (`tempfile.mkdtemp`), never a folder already on disk, removed when the block ends, on a
-failure too.
+failure too. Python skips `with` blocks, `finally` and `atexit` when SIGTERM ends it, so a
+script calls `exit_on_sigterm` before it takes the folder.
 """
 
 import contextlib
 import os
 from pathlib import Path
+import signal
 import tempfile
 
 # sun_path's size on Linux, the terminating NUL included.
@@ -36,6 +38,14 @@ def _pid_digits():
 # The sockets a headless sway makes in XDG_RUNTIME_DIR: its display (the first free of
 # wayland-1 to wayland-32) and its IPC socket, sway-ipc.<uid>.<pid>.sock.
 SWAY = ("wayland-32", f"sway-ipc.{os.getuid()}.{'9' * _pid_digits()}.sock")
+
+
+def exit_on_sigterm():
+    """End the run on SIGTERM (as GNU timeout sends) with SystemExit, so its cleanup runs."""
+    def stop(signum, _frame):
+        raise SystemExit(128 + signum)
+
+    signal.signal(signal.SIGTERM, stop)
 
 
 @contextlib.contextmanager

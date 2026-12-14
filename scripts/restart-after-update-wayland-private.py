@@ -23,7 +23,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from private_sockets import SWAY, socket_dir
+from private_sockets import SWAY, exit_on_sigterm, socket_dir
 from restart_after_update import base_env, binary, check_all
 
 # One WAYLAND_DEBUG=client request line: "[time]  -> xdg_toplevel#45.destroy()".
@@ -40,6 +40,7 @@ def wait(predicate, message, seconds=10):
 
 
 def main():
+    exit_on_sigterm()
     with (tempfile.TemporaryDirectory(prefix="rex-update-restart-wayland-") as scratch,
           socket_dir(Path(scratch) / "runtime", SWAY, "rex-wl-") as runtime):
         private = Path(scratch)

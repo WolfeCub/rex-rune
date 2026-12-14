@@ -40,7 +40,7 @@ import time
 SCRIPTS = Path(__file__).resolve().parent
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
-from private_sockets import SWAY, socket_dir
+from private_sockets import SWAY, exit_on_sigterm, socket_dir
 from private_xvfb import start_xvfb
 
 ROOT = SCRIPTS.parent
@@ -428,6 +428,7 @@ if __name__ == "__main__":
     parser.add_argument("--wayland", action="store_true")
     parser.add_argument("--captures", type=Path)
     args = parser.parse_args()
+    exit_on_sigterm()
     if args.captures:
         args.captures.mkdir(parents=True, exist_ok=True)
     legs = [leg for leg, chosen in ((x11, args.x11), (wayland, args.wayland))

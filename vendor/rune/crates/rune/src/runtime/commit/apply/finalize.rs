@@ -16,7 +16,7 @@ pub(super) struct FinalizeApply {
     pub(super) above_fit_styles: Vec<(usize, CompactStyle)>,
     pub(super) root_authored_height: Option<Dimension>,
     pub(super) retained_rebuilt: u64,
-    pub(super) retained_window_reads: Vec<(u64, cx::WindowSizeRead)>,
+    pub(super) retained_region_reads: Vec<(u64, crate::memo::RetainedRegionReads)>,
     #[cfg(debug_assertions)]
     pub(super) retained_snapshots: Vec<(u64, Vec<String>)>,
     pub(super) rebound_press: Option<String>,
@@ -52,7 +52,7 @@ impl RuntimeCore {
             above_fit_styles,
             root_authored_height,
             retained_rebuilt,
-            retained_window_reads,
+            retained_region_reads,
             #[cfg(debug_assertions)]
             retained_snapshots,
             rebound_press,
@@ -63,7 +63,7 @@ impl RuntimeCore {
             tracing,
             prev_summary_valid,
             any_gone,
-            drew_nothing,
+            mut drew_nothing,
             mut exit_parents,
             time_scaled,
             mut time_scales,
@@ -158,16 +158,23 @@ impl RuntimeCore {
                 &drew_nothing,
                 &exit_parents,
                 &mut scratch,
+                &mut self.motion.retreating_shadows,
+                &self.pointer.hover_within,
+                &self.pointer.hover_delays,
+                self.pointer.link_hover.as_deref().map(|h| h.node_id),
                 &mut pruned,
                 tracing.then_some(&mut self.motion.landed),
             );
-            for old in &pruned {
-                self.hover_pruned(old);
-                self.motion.retreating_shadows.remove(&old.id);
+            if !pruned.is_empty() {
+                for old in &pruned {
+                    self.hover_pruned(old);
+                }
+                pruned.clear();
             }
-            pruned.clear();
             scratch.pruned = pruned;
         }
+        drew_nothing.clear();
+        scratch.drew_nothing = drew_nothing;
         self.tree.spare_nodes = old_nodes;
 
         if time_scaled {
@@ -208,11 +215,14 @@ impl RuntimeCore {
         scratch.prev_summary = next_summary;
         scratch.last_apply_scene_gen = Some(self.scene.mutation_gen());
         self.commit.apply_scratch = scratch;
-        self.commit.memo.commit_flattened(
+        let frozen_texts = (!self.edit.selectable.frozen_texts.is_empty())
+            .then_some(&self.edit.selectable.frozen_texts);
+        self.commit.memo.commit_flattened_with_frozen(
             &self.tree.nodes,
             present_len,
             memo_flattened,
             memo_reused,
+            frozen_texts,
         );
         let park_now_s = self.memo_cold_clock();
         self.commit
@@ -238,7 +248,7 @@ impl RuntimeCore {
                     self.commit.retained.commit_splice(
                         &self.tree.nodes[..present_len],
                         env_stamp,
-                        retained_window_reads,
+                        retained_region_reads,
                         #[cfg(debug_assertions)]
                         retained_snapshots,
                     );
@@ -249,6 +259,12 @@ impl RuntimeCore {
                     .retained
                     .refresh_global_node_flags(&self.tree.nodes[..present_len]),
             }
+        }
+        if !matches!(kind, relayout::CommitKind::Relayout) {
+            self.sync_effective_view_wall_wake();
+        }
+        if self.clock_generation_read() {
+            self.host.clock_generation_cached = true;
         }
         skip_spans.clear();
         self.commit.memo.skip_scratch = skip_spans;

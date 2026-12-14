@@ -176,6 +176,8 @@ pub(super) fn diff_input(
         || ia.reveal_caret_on_focus != ib.reveal_caret_on_focus
         || ia.select_all_on_focus != ib.select_all_on_focus
         || ia.drag_selection != ib.drag_selection
+        || ia.accepts_text_drop != ib.accepts_text_drop
+        || ia.multi_caret_click != ib.multi_caret_click
         || ia.read_only != ib.read_only
         || ia.local_only != ib.local_only
         || ia.selection_style != ib.selection_style
@@ -300,7 +302,7 @@ fn same_el_rare_other(a: &crate::el::ElRare, b: &crate::el::ElRare) -> bool {
         && a.loop_times == *loop_times
         && a.trace_name == *trace_name
         && a.trace_namespace == *trace_namespace
-        && opt_f32_eq(a.ride_bottom, *ride_bottom)
+        && a.ride_bottom == *ride_bottom
         && a.above == *above
         && a.above_boundary == *above_boundary
         && a.span_y_of == *span_y_of
@@ -443,6 +445,7 @@ fn diff_handlers_rare(
         edge_drags,
         long_press,
         system_context_menu,
+        selection_menu,
         keymap,
         control_click_presses,
         on_drag_start,
@@ -578,6 +581,7 @@ fn diff_handlers_rare(
         && a.edge_drags.is_some() == edge_drags.is_some()
         && a.long_press.is_some() == long_press.is_some()
         && a.system_context_menu.is_some() == system_context_menu.is_some()
+        && a.selection_menu.is_some() == selection_menu.is_some()
         && a.keymap.is_some() == keymap.is_some()
         && a.on_drag_start.is_some() == on_drag_start.is_some()
         && a.on_drag_end.is_some() == on_drag_end.is_some()

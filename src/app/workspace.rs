@@ -457,7 +457,9 @@ impl Workspace {
             next_fetch_id: 0,
             claimed: HashSet::new(),
             handle,
-            window_focused: true,
+            // Rune reports an already focused window at creation, but a background
+            // window can receive no focus event at all until it comes forward.
+            window_focused: false,
             own_frame: cfg!(test) || super::platform::chrome::OWN_FRAME,
             window_buttons: Default::default(),
             window_state: Default::default(),

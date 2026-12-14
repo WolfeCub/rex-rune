@@ -4,7 +4,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use crate::el::{ClipboardFormatRead, ClipboardFormatsRead, ClipboardRead, CopyImageCallback, PickRead, PrimarySelectionRead};
+use crate::el::{CopyImageCallback, PendingClipboardRead, PickRead};
 
 use super::{FocusAsk, FullScreenRequest, GpuResourcesRead, KeyedWake, KeyedWakeOp, MenuReturnFocusOp, SelectRequest, Shell, SubtreeCaptureRequest, WakeKey};
 
@@ -151,6 +151,8 @@ tx_cold_fields! {
             scroll_pages: Vec<(String, i32, crate::ScrollSource)>,
             /// Scroll viewports to move to offsets (`Tx::scroll_to` and kin).
             scroll_offsets: Vec<crate::runtime::ScrollRequest>,
+            /// Scroll viewports to release into decaying momentum (`Tx::fling`): (key, velocity).
+            scroll_flings: Vec<(String, [f32; 2])>,
             /// Scroll viewports to halt where they stand (`Tx::stop_scroll`).
             scroll_stops: Vec<String>,
             /// `stick_bottom` viewports whose bottom-follow to release without scrolling (`Tx::release_stick_bottom`).
@@ -173,11 +175,8 @@ tx_cold_fields! {
             highlight_reads: Vec<crate::runtime::HighlightReadRequest>,
             /// `Tx::capture_subtree`: isolated subtree pixel captures to run after the next painted frame.
             subtree_captures: Vec<SubtreeCaptureRequest>,
-            clipboard_reads: Vec<ClipboardRead>,
-            primary_selection_reads: Vec<PrimarySelectionRead>,
-            clipboard_formats_reads: Vec<ClipboardFormatsRead>,
-            clipboard_format_reads: Vec<(String, ClipboardFormatRead)>,
-            primary_format_reads: Vec<(String, ClipboardFormatRead)>,
+            /// Pending general clipboard and primary-selection read requests in FIFO call order.
+            clipboard_reads: Vec<PendingClipboardRead>,
             frame_captures: Vec<crate::frame::capture::CaptureRequest>,
             after_presented: Vec<crate::frame::after_presented::AfterPresentedRequest>,
             /// One-shot `Tx::on_anim_complete(token, f)` callbacks latched into `MotionState`.
@@ -202,6 +201,8 @@ tx_cold_fields! {
             /// `Tx::haptic`, in order.
             haptics: Vec<crate::Haptic>,
             open_paths: Vec<crate::open_path::PathRequest>,
+            /// `Tx::look_up`, in call order.
+            look_ups: Vec<crate::look_up::PendingLookUp>,
             /// `AppHandle::register_url_scheme`: schemes to claim with the system.
             url_schemes: Vec<crate::open_url::scheme::Claim>,
             drop_finishes: Vec<(crate::FileDragId, Option<crate::DragOperation>)>,
@@ -489,10 +490,14 @@ impl TxCold {
         }
     }
 
-    /// Whether a scroll request moves a viewport: a reveal, an end, a page or an offset (a stop
-    /// or a hold doesn't).
+    /// Whether a scroll request moves a viewport: a reveal, an end, a page, an offset or a fling
+    /// (a stop or a hold doesn't).
     pub(crate) fn scroll_requested(&self) -> bool {
-        !self.scroll_to.is_empty() || !self.scroll_bottom.is_empty() || !self.scroll_pages.is_empty() || !self.scroll_offsets.is_empty()
+        !self.scroll_to.is_empty()
+            || !self.scroll_bottom.is_empty()
+            || !self.scroll_pages.is_empty()
+            || !self.scroll_offsets.is_empty()
+            || !self.scroll_flings.is_empty()
     }
 
     /// Whether a stop, a stick-bottom release, a reveal or a destination waits for `finish_scroll_requests`.

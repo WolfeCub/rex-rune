@@ -282,6 +282,7 @@ impl Measurement<'_> {
             edr_headroom_read: Some(self.edr_headroom_read),
             shader_status_reads: Some(self.shader_status_reads),
             network_status_read: Some(self.network_status_read),
+            clock_generation_read: Some(self.clock_generation_read),
             view_wall_wake: Some(self.view_wall_wake),
             app_drag_read: None,
             layout_reads: self.layout_reads,
@@ -291,7 +292,7 @@ impl Measurement<'_> {
             above_fit_styles,
             root_authored_height: None,
             retained_rebuilt: 0,
-            retained_window_reads: Vec::new(),
+            retained_region_reads: Vec::new(),
             virtual_splice_rollback: None,
             #[cfg(debug_assertions)]
             retained_snapshots: Vec::new(),
@@ -377,7 +378,7 @@ impl Measurement<'_> {
                             measure::collect_virtual_inputs(&row, &plan.path, i, plan.inert, self.virtual_inputs);
                             if plan.pinned.contains(&i) {
                                 let before = v.selection.pins.texts().len();
-                                selectable::virtual_selection::collect_row_into_pins(
+                                selectable::virtual_selection::collect_row_into_pins_with_state(
                                     &mut v.selection.pins,
                                     &row,
                                     &plan.path,
@@ -386,6 +387,7 @@ impl Measurement<'_> {
                                     plan.list_group.as_deref(),
                                     plan.inert,
                                     plan.selection_off,
+                                    state,
                                 );
                                 if let Some(fm) = self.frozen_texts && let Some((texts, _)) = v.selection.pins.text_buffers() {
                                     selectable::freeze::apply_frozen_offscreen(&row, &plan.path, &v.keys[i], plan.freeze_while_selected, plan.in_secure, fm, &mut texts[before..]);
@@ -398,7 +400,7 @@ impl Measurement<'_> {
                             }
                             let row = build_indexed_row(&plan.rows, state, &plan.path, &v.keys[i], i, enclosing, self.key_diagnostics);
                             let before = v.selection.pins.texts().len();
-                            selectable::virtual_selection::collect_row_into_pins(
+                            selectable::virtual_selection::collect_row_into_pins_with_state(
                                 &mut v.selection.pins,
                                 &row,
                                 &plan.path,
@@ -407,6 +409,7 @@ impl Measurement<'_> {
                                 plan.list_group.as_deref(),
                                 plan.inert,
                                 plan.selection_off,
+                                state,
                             );
                             if let Some(fm) = self.frozen_texts && let Some((texts, _)) = v.selection.pins.text_buffers() {
                                 selectable::freeze::apply_frozen_offscreen(&row, &plan.path, &v.keys[i], plan.freeze_while_selected, plan.in_secure, fm, &mut texts[before..]);
@@ -514,6 +517,7 @@ impl Measurement<'_> {
             cx::shader_status::note_shader_read(&mut self.shader_status_reads, hash);
         }
         self.network_status_read |= replayed.network_status;
+        self.clock_generation_read |= replayed.clock_generation;
         if let Some(replayed_wake) = replayed.wall_wake {
             self.view_wall_wake = Some(match self.view_wall_wake {
                 Some(cur) => cur.min(replayed_wake),
@@ -723,6 +727,7 @@ impl Measurement<'_> {
             edr_headroom_read: Some(self.edr_headroom_read),
             shader_status_reads: Some(self.shader_status_reads),
             network_status_read: Some(self.network_status_read),
+            clock_generation_read: Some(self.clock_generation_read),
             view_wall_wake: Some(self.view_wall_wake),
             app_drag_read: None,
             layout_reads: self.layout_reads,
@@ -732,7 +737,7 @@ impl Measurement<'_> {
             above_fit_styles,
             root_authored_height: None,
             retained_rebuilt: 0,
-            retained_window_reads: Vec::new(),
+            retained_region_reads: Vec::new(),
             virtual_splice_rollback: None,
             #[cfg(debug_assertions)]
             retained_snapshots: Vec::new(),

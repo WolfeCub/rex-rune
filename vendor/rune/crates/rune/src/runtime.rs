@@ -212,7 +212,8 @@ pub(crate) use scroll::trackpad::NATIVE_DEFAULT as NATIVE_TRACKPAD_MOMENTUM;
 pub(crate) use scroll::x::wheel_delta;
 pub(crate) use scroll::x::{SHIFT_TURNS_WHEEL, wheel_delta_routed};
 use scroll::{
-    bottom as scroll_bottom, edge as scroll_edge, mode as scroll_mode, nudge as scroll_nudge,
+    bottom as scroll_bottom, edge as scroll_edge, fling as scroll_fling, mode as scroll_mode,
+    nudge as scroll_nudge,
     offset as scroll_offset, requests, sticky, touch as scroll_touch,
     trackpad as scroll_trackpad, watch as scroll_watch,
     wheel as scroll_wheel, x as scroll_x,
@@ -285,7 +286,7 @@ pub(crate) use types::{AnimSource, Node};
 pub(crate) use commit::memo_reuse::same_visual;
 pub use types::{FrameStats, TitlebarAction};
 use paint::inh::{Inh, InhCold, ScaleMotion};
-use types::{AxisScroll, GlideTo, NodeCold, RowLayout, ScrollState, Stack, WidthHold, XMotion};
+use types::{AxisScroll, GlideTo, NodeCold, RowLayout, RowMargin, ScrollState, Stack, WidthHold, XMotion};
 pub(crate) use window_requests::HostState;
 
 #[cfg(test)]
@@ -514,7 +515,7 @@ impl<S: 'static> Runtime<S> {
     /// [`Self::boxed_from_parts`]), which callers then move as a pointer
     /// (`tooling::runtime_for_configured`).
     pub(crate) fn boxed(state: Box<S>, view: fn(&S, &mut Cx<S>) -> El, viewport: (f32, f32), env: Env, text: TextSystem) -> Box<Self> {
-        Self::boxed_from_parts(RuntimeCore::new(viewport, env, text), state, None, None, RuntimeHooks::new(view))
+        Self::boxed_from_parts(viewport, env, text, state, None, None, RuntimeHooks::new(view))
     }
 
     #[inline(always)]

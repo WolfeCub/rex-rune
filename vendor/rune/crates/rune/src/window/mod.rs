@@ -49,7 +49,7 @@ pub(crate) mod app_drag;
 mod app_events;
 mod backdrop;
 #[cfg(not(target_arch = "wasm32"))]
-mod chrome;
+pub(crate) mod chrome;
 mod color_scheme;
 pub(crate) mod cpu_first;
 #[cfg(all(
@@ -216,12 +216,14 @@ pub(crate) use surface::damage;
 pub(crate) use surface::frame_cap;
 #[cfg(target_os = "macos")]
 pub(crate) use surface::native::Prime;
+#[cfg(any(target_os = "android", all(test, not(target_arch = "wasm32"))))]
+pub(crate) use surface::FRAME_LATENCY;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) use surface::{
-    FRAME_LATENCY, effective_frame_latency, present_mode, surface_config_from_caps,
+    effective_frame_latency, present_mode, resolve_present_mode, surface_config_from_caps,
 };
 #[cfg(target_os = "android")]
-pub(crate) use surface::surface_config;
+pub(crate) use surface::{surface_config, surface_config_with_present_mode};
 #[cfg(all(test, target_os = "macos"))]
 pub(crate) use surface::surface_config_with;
 #[cfg(any(target_vendor = "apple", target_os = "android", desktop_embed))]
@@ -241,6 +243,10 @@ pub(crate) use surface::{
 };
 #[cfg(target_os = "macos")]
 pub(crate) use surface::{HiddenDrawable, HiddenDrawableEffect, HiddenDrawableEvent};
+#[cfg(target_os = "macos")]
+pub(crate) use surface::{
+    MetalAlpha, frame_needs_under_alpha, sync_metal_alpha_before_acquire, upgrade_metal_alpha,
+};
 #[cfg(target_vendor = "apple")]
 pub(crate) use surface::{
     MetalCopySrc, frame_needs_drawable_copy_src, sync_metal_copy_src_before_acquire,
@@ -262,6 +268,8 @@ pub(crate) use surface::{pacing_for_present_mode, poll_pace};
 pub(crate) use surface::{wide_color_space_of, window_frame_latency_if_known};
 #[cfg(target_os = "windows")]
 pub(crate) use win32::resize_sync::valid_rects as win32_valid_rects;
+#[cfg(target_os = "windows")]
+pub(crate) use win32::compositor_pace::CompositorPace;
 #[cfg(target_os = "windows")]
 pub(crate) use win32::slot;
 

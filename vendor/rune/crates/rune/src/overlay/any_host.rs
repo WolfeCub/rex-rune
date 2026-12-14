@@ -52,6 +52,16 @@ impl AnyHost for OverlayHost {
         self.core.wake_deadline(self.app.rt())
     }
 
+    fn wants_clock_watch(&self) -> bool {
+        !self.core.closed && !self.core.shared.is_closed() && self.app.rt().wants_clock_watch()
+    }
+
+    fn invalidate_dormant_clock_memos(&mut self) {
+        if !self.core.closed && !self.core.shared.is_closed() {
+            self.app.rt_mut().invalidate_dormant_clock_memos();
+        }
+    }
+
     fn clock_change(&mut self, _event_loop: &ActiveEventLoop, kind: crate::ClockChangeKind) {
         if self.core.shared.is_closed() || self.core.poll_terminal_gpu_loss(&mut *self.app) {
             return;
@@ -116,10 +126,15 @@ impl AnyHost for OverlayHost {
         self.core.close_after_presented(&mut *self.app);
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     fn stop_pacing(&mut self) {
+        #[cfg(target_os = "macos")]
         if let Some(pacing) = self.core.surface.live_mut().and_then(|l| l.pacing.as_mut()) {
             pacing.stop();
+        }
+        #[cfg(target_os = "windows")]
+        if let Some(live) = self.core.surface.live_mut() {
+            live.compositor_pace.stop();
         }
     }
 
@@ -191,6 +206,23 @@ impl AnyHost for OverlayHost {
                 self.core.draw(&mut *self.app, Some(event_loop));
             } else if let Some(pacing) = self.core.surface.live_mut().and_then(|l| l.pacing.as_mut()) {
                 pacing.stop_expired();
+            }
+        }
+        #[cfg(target_os = "windows")]
+        if matches!(event, WakeEvent::DisplayTick(_)) {
+            let fallback_draw = self
+                .core
+                .surface
+                .live_mut()
+                .is_some_and(|live| live.compositor_pace.poll_clock_health());
+            if fallback_draw
+                || self
+                    .core
+                    .surface
+                    .live()
+                    .is_some_and(|l| l.compositor_pace.paced())
+            {
+                self.core.draw(&mut *self.app, Some(event_loop));
             }
         }
         if let WakeEvent::App(_) = event {

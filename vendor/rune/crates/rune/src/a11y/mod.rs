@@ -28,6 +28,9 @@ mod aria_tests;
 mod auto_complete_tests;
 #[cfg(test)]
 mod checked_tests;
+pub(crate) mod covered;
+#[cfg(test)]
+mod covered_tests;
 #[cfg(test)]
 mod current_tests;
 #[cfg(test)]
@@ -83,6 +86,21 @@ pub(crate) fn install_macos_app_accessibility() {
 pub(crate) fn macos_assistive_client_active() -> bool { macos::assistive_client_active() }
 #[cfg(all(not(feature = "accessibility"), target_os = "macos"))]
 pub(crate) fn macos_assistive_client_active() -> bool { false }
+
+/// Whether the OS reports an active screen reader (VoiceOver / Switch Control /
+/// `AXEnhancedUserInterface` on macOS, `SPI_GETSCREENREADER` on Windows, or AT-SPI
+/// `ScreenReaderEnabled` on Linux); `AXManualAccessibility`-only tools return `false`.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub(crate) fn system_screen_reader_active() -> bool {
+    #[cfg(all(feature = "accessibility", target_os = "macos"))]
+    return macos::screen_reader_active();
+    #[cfg(all(feature = "accessibility", target_os = "windows"))]
+    return crate::platform::win32::screen_reader();
+    #[cfg(all(feature = "accessibility", target_os = "linux"))]
+    return unix::screen_reader_active();
+    #[allow(unreachable_code)]
+    false
+}
 #[cfg(all(feature = "accessibility", target_os = "linux"))]
 mod unix;
 #[cfg(all(feature = "accessibility", target_os = "windows"))]
@@ -420,7 +438,7 @@ impl AccessibilityLink {
     /// [`throttle::SYNC_INTERVAL`] (80 ms), while urgent changes (activation, held announcements,
     /// user input commits, live-text updates, focus/proxy-focus/caret moves, modal/`a11y_modal`
     /// toggles, live-region updates, `Tx::announce`) and motion/streaming settling flush at once.
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    #[cfg(test)]
     #[inline]
     pub(super) fn update_paced(
         &mut self,
@@ -444,10 +462,32 @@ impl AccessibilityLink {
             throttle.reset();
             return None;
         }
+        let live_visible = rt.live_visible();
+        if live_visible {
+            rt.reset_covered_a11y();
+        }
+        let dragging = rt.pointer_captured() || rt.is_app_dragging() || rt.has_active_drag_out();
         let view = rt.semantic_view();
-        let streaming = tree::streaming_active(view);
-        let motion = view.non_streaming_motion_active();
-        let dirty = tree::dirty_state(view);
+        let mut streaming = live_visible && tree::streaming_active(view);
+        let mut motion = live_visible && view.non_streaming_motion_active();
+        let commit_free_streaming = streaming
+            && !tree::has_pending_commit(view)
+            && !matches!(*throttle, throttle::State::Holding { .. });
+        let dirty = tree::dirty_state_for_turn(view, dragging);
+        if commit_free_streaming {
+            // Preserve an active post-commit streaming cooldown across interleaved commit-free
+            // frames (both quiet and urgent) so subsequent streaming commits still pace against
+            // `interval` instead of converting `Cooldown` into `Defer` and bypassing backoff.
+            if matches!(*throttle, throttle::State::Cooldown { last_sync } if now < last_sync + interval)
+                && !dirty.urgent_semantic_dirty
+            {
+                return None;
+            }
+            if !(dirty.urgent_semantic_dirty && matches!(*throttle, throttle::State::Cooldown { .. })) {
+                motion = true;
+                streaming = false;
+            }
+        }
         let settling_motion = !motion
             && !streaming
             && matches!(
@@ -469,7 +509,7 @@ impl AccessibilityLink {
             let urgent = if motion {
                 dirty.urgent_semantic_dirty
             } else {
-                *throttle != throttle::State::Rest && tree::urgent(view)
+                *throttle != throttle::State::Rest && tree::urgent_from_dirty(view, dirty)
             };
             throttle::Event::Turn { now, motion, streaming, urgent }
         };

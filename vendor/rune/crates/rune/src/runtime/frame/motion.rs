@@ -101,14 +101,6 @@ impl RuntimeCore {
         self.motion.arm_loop_wake(due, at);
     }
 
-    /// Wakes for one frame at clock time `due` and draws nothing before it, as a delayed start
-    /// does: an instant scroll's hover hold asks for the frame it lets go on this way, so a
-    /// resting window draws no frame while the hold waits.
-    pub(in crate::runtime) fn wake_for_clock(&mut self, due: f64) {
-        let at = self.t + (due - self.clock).max(0.0) * self.time_scale as f64;
-        self.wake_for_motion(at);
-    }
-
     /// Wakes for the next frame of a tooltip fade on the independent runtime clock `due`, even
     /// when `time_scale == 0.0`, without inserting an unkeyed poll timer into `frame.wake_deadlines`.
     pub(in crate::runtime) fn wake_for_tooltip_fade(&mut self, due: f64) {
@@ -343,6 +335,13 @@ impl RuntimeCore {
         let mut scroll_anim = self.step_scroll(step as f32);
         self.settle_stick_bottom_stops(app);
         scroll_anim |= self.step_glide_reveal(app);
+        if (growth_anim || scroll_anim)
+            && !self.commit.virtuals.is_empty()
+            && self.virtual_viewport_uncovered()
+        {
+            self.commit_virtual_scroll(app, &Tx::default());
+            self.scene.present();
+        }
         let (snap_anim, snap_moved) = self.settle_scroll_snaps();
         animating |= source(growth_anim, AnimSource::GROWTH);
         animating |= source(scroll_anim || snap_anim, AnimSource::SCROLL);
@@ -420,11 +419,13 @@ impl RuntimeCore {
         let forced_off = self.paint.keep_off_once();
         let mut build_anim = self.build();
         // Compensate drawn motion, leaving unrelated layout and growth springs alone.
+        let mut chrome_projected = false;
         for _ in 0..3 {
             if !self.follow_keeps() {
                 break;
             }
             if self.project_kept_chrome(instant_scroll) {
+                chrome_projected = true;
                 self.sync_scroll_updates(
                     app,
                     completions_queued,
@@ -452,6 +453,7 @@ impl RuntimeCore {
         let edge = self.laid_edge_scroll(app);
         if edge.repaint {
             if self.tell_scroll_offsets(instant_scroll) {
+                chrome_projected = true;
                 self.sync_scroll_updates(
                     app,
                     completions_queued,
@@ -566,7 +568,11 @@ impl RuntimeCore {
         }
         // An instant scroll's hold draws nothing until it ends: wake for the one frame that
         // resolves hover then, taken from the state each frame so a re-arm moves it on.
-        let chrome_hold_wake = self.earliest_chrome_hold_wake_at(self.now_clock().max(self.clock));
+        let chrome_hold_wake = if !told_scroll && !chrome_projected {
+            chrome_hold_wake
+        } else {
+            self.earliest_chrome_hold_wake_at(self.now_clock().max(self.clock))
+        };
         let phased_hold_wake = (self.pointer.hover_held() && self.tracks_hand_scroll_hover())
             .then(|| self.scroll.wheel_phased_hover_hold_due(self.clock))
             .flatten();

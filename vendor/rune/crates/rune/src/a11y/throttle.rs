@@ -8,9 +8,11 @@
 //! screen readers never starve). Pure `GROWTH | REVEAL` streaming and back-to-back unprompted
 //! background/poll commits (`CommitWhy::POLL | CommitWhy::RETAINED` without `CommitWhy::INPUT`
 //! or layout reset) are paced to [`SYNC_INTERVAL`] (80 ms, adaptive up to
-//! [`MAX_ADAPTIVE_INTERVAL`]). Urgent semantic changes (activation, held announcement, live-text
-//! edit, focus/proxy-focus move, modal/`a11y_modal` toggle, live-region update, focused input
-//! edit, caret-browse selection, `Tx::announce`) always flush immediately (0 ms).
+//! [`MAX_ADAPTIVE_INTERVAL`]). Urgent semantic changes (activation, held announcement, discrete
+//! semantic user input commits with `CommitWhy::INPUT`, live-text edit, focus/proxy-focus move,
+//! modal/`a11y_modal` toggle, live-region update, focused input edit, caret-browse selection,
+//! `Tx::announce`) always flush immediately (0 ms), while geometry-only drag/hover input commits
+//! stay deferred during active motion.
 #![cfg_attr(target_arch = "wasm32", allow(dead_code))]
 
 use std::time::Duration;
@@ -23,20 +25,24 @@ use crate::time::Instant;
 pub(crate) const SYNC_INTERVAL: Duration = Duration::from_millis(80);
 
 /// Upper bound for adaptive non-urgent cooldown spacing when accessibility tree building and
-/// platform dispatch are slow (`SYNC_INTERVAL.max(last_sync_dur * 2)`).
-pub(crate) const MAX_ADAPTIVE_INTERVAL: Duration = Duration::from_millis(250);
+/// platform dispatch are slow (8× backoff at >= 8 ms syncs, capped at 600 ms).
+pub(crate) const MAX_ADAPTIVE_INTERVAL: Duration = Duration::from_millis(600);
 
 /// Safety cap for deferring geometry-only accessibility syncs during genuinely perpetual motion
 /// (such as infinite loop animations or sustained drag/scroll) so screen readers never starve.
 pub(crate) const MOTION_MAX_DEFER: Duration = Duration::from_millis(1000);
 
 /// Effective non-urgent pacing interval adapted from the previous total sync duration
-/// (tree update + platform dispatch) so a slow sync can never immediately expire its own cooldown.
+/// (tree update + platform dispatch) so a slow sync backs off cleanly (8× once sync work reaches
+/// 8 ms, e.g. 25 ms -> 200 ms, while fast < 8 ms syncs stay at [`SYNC_INTERVAL`]).
 #[inline]
 pub(crate) fn adaptive_interval(last_sync_dur: Duration) -> Duration {
-    SYNC_INTERVAL
-        .max(last_sync_dur.saturating_mul(2))
-        .min(MAX_ADAPTIVE_INTERVAL)
+    let scaled = if last_sync_dur >= Duration::from_millis(8) {
+        last_sync_dur.saturating_mul(8)
+    } else {
+        last_sync_dur.saturating_mul(2)
+    };
+    SYNC_INTERVAL.max(scaled).min(MAX_ADAPTIVE_INTERVAL)
 }
 
 /// Mode of the desktop AccessKit motion-deferral and commit pacer.

@@ -135,6 +135,7 @@ impl RuntimeCore {
             edr_headroom_read: false,
             shader_status_reads: Vec::new(),
             network_status_read: false,
+            clock_generation_read: false,
             view_wall_wake: None,
             app_drag_pointer: None,
             app_drag_read: 0,
@@ -174,6 +175,7 @@ impl RuntimeCore {
             panic: &mut panic,
             frozen_texts: None,
             reflow_widths: None,
+            motion: None,
         });
         m.keyboard_inset_read = Rc::new(std::cell::Cell::new(false));
         drop(m.finish(&mut self.text, &Tx::default()));

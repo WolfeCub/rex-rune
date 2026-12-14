@@ -141,11 +141,14 @@ impl RuntimeCore {
                 let Some(g) = self.motion.grows.get(id) else { continue };
                 if !first_row { y += f64::from(stack.gap); }
                 first_row = false;
+                let (mt, mb) = stack.row_margin(id, g.h);
+                y += f64::from(mt);
                 let top_rel = f64::from(stack.tops.get(id).copied().unwrap_or(0.0)) - scene_before;
                 let cur = y;
                 if let Some(&ri) = self.tree.node_index.get(id) {
                     let target = self.tree.nodes[ri].target;
-                    let row_unsettled = (g.h - (target[3] - target[1])).abs() > 1e-4;
+                    let row_unsettled = (g.h - (target[3] - target[1])).abs() > 1e-4
+                        || stack.row_margin_unsettled(id, g.h);
                     any_row_unsettled |= row_unsettled;
                     let diff = (cur - top_rel) as f32;
                     if !(settled_prefix && origin != 0.0 && diff.abs() <= 1e-3) {
@@ -199,10 +202,10 @@ impl RuntimeCore {
                     if lift > 0.0 {
                         self.paint.push_row_lift(ri, lift);
                     }
-                } else if g.h > 1e-4 {
+                } else if g.h > 1e-4 || mt.abs() > 1e-4 || mb.abs() > 1e-4 {
                     settled_prefix = false;
                 }
-                y = cur + f64::from(g.h);
+                y = cur + f64::from(g.h) + f64::from(mb);
             }
             // The stack itself presents the rows' heights, which scrolling follows.
             self.paint.row_h[ci] = (y + f64::from(stack.pad_bottom)) as f32;
@@ -248,7 +251,8 @@ impl RuntimeCore {
         // so removing them mid-ride neither snaps them back nor pushes them with a shrinking row.
         if any_row_unsettled {
             for i in 0..n_nodes {
-                let Some(min_top) = self.tree.nodes[i].cold.get().and_then(|c| c.ride_bottom) else { continue };
+                use crate::el::RowBottom;
+                let Some(ride) = self.tree.nodes[i].cold.get().and_then(|c| c.ride_bottom) else { continue };
                 let id = self.tree.nodes[i].id;
                 if self.subtree_exiting(i) {
                     if let Some(&frozen) = self.motion.ride_dy.get(&id) {
@@ -260,8 +264,20 @@ impl RuntimeCore {
                 let mut applied = 0.0f32;
                 while let Some(anc) = cur {
                     if self.tree.nodes[anc].scroll.is_some() { break; }
-                    if self.paint.row_h[anc] >= 0.0 && self.tree.nodes[anc].growth.is_none() {
+                    if self.paint.row_h[anc] >= 0.0 && self.tree.nodes[anc].growth.is_none()
+                        && !self.tree.nodes[anc].cold.get().is_some_and(|c| c.ride_bottom == Some(RowBottom::Stretch))
+                    {
                         let layout_h = self.tree.nodes[anc].target[3] - self.tree.nodes[anc].target[1];
+                        let delta = self.paint.row_h[anc] - layout_h;
+                        let RowBottom::Move { min_top_bits } = ride else {
+                            // Apply the row's actual displacement to the painted frame only.
+                            // Its own children (including bottom riders) still use the row.
+                            if self.paint.row_h[i] < 0.0 {
+                                self.paint.row_h[i] = (self.tree.nodes[i].local.h + delta).max(0.0);
+                            }
+                            break;
+                        };
+                        let min_top = f32::from_bits(min_top_bits);
                         let local_y = self.tree.nodes[i].target[1] - self.tree.nodes[anc].target[1];
                         let deficit = self.nested_growth_height_delta(i);
                         let effective_layout_h = if deficit > 0.0 {

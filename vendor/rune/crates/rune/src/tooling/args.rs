@@ -257,7 +257,8 @@ impl Args {
     /// flags and leaves every argument untouched for the app (`extra_args`).
     #[cfg(all(test, not(all(target_arch = "wasm32", not(feature = "tooling")))))]
     pub(crate) fn parse_process_argv(argv: Vec<String>, dev_tooling: bool) -> (Args, Vec<String>) {
-        unwrap_parsed(Args::try_parse_process_argv(argv, dev_tooling))
+        Args::try_parse_process_argv(argv, dev_tooling)
+            .unwrap_or_else(|e| panic!("unexpected tooling args error: {}", e.message()))
     }
 
     #[cfg(not(all(target_arch = "wasm32", not(feature = "tooling"))))]
@@ -453,7 +454,7 @@ pub(super) fn unwrap_parsed<T>(result: Result<T, StartError>) -> T {
         Ok(value) => value,
         Err(StartError::Help) => {
             eprintln!("{}", *HELP);
-            std::process::exit(0);
+            exit_process(0, "--help")
         }
         Err(error) => die(&error.message()),
     }
@@ -461,5 +462,41 @@ pub(super) fn unwrap_parsed<T>(result: Result<T, StartError>) -> T {
 
 pub(crate) fn die(msg: &str) -> ! {
     eprintln!("{msg}");
-    std::process::exit(2)
+    exit_process(2, msg)
+}
+
+#[cfg(test)]
+thread_local! {
+    static ALLOW_PROCESS_EXIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Temporarily lets [`exit_process`] call `std::process::exit` on the current test thread.
+///
+/// Only explicit child-process exit-code test entry points enter this guard so an inherited
+/// environment variable can never cause unrelated in-process unit tests to terminate the runner.
+#[cfg(test)]
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub(crate) fn with_process_exit_allowed<R>(f: impl FnOnce() -> R) -> R {
+    struct Guard(bool);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            ALLOW_PROCESS_EXIT.with(|flag| flag.set(self.0));
+        }
+    }
+    let prev = ALLOW_PROCESS_EXIT.with(|flag| flag.replace(true));
+    let _guard = Guard(prev);
+    f()
+}
+
+#[cfg(test)]
+fn exit_process(code: i32, msg: &str) -> ! {
+    if ALLOW_PROCESS_EXIT.with(std::cell::Cell::get) {
+        std::process::exit(code);
+    }
+    panic!("tooling args exit({code}): {msg}")
+}
+
+#[cfg(not(test))]
+fn exit_process(code: i32, _msg: &str) -> ! {
+    std::process::exit(code)
 }

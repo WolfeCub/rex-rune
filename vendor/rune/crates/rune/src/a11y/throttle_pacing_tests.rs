@@ -135,15 +135,21 @@ fn live_width_spring_bumps_live_layout_gen_only_and_is_paced_while_live_text_sta
 
 #[test]
 fn post_dispatch_cooldown_and_adaptive_interval_prevent_slow_sync_self_trigger() {
+    assert_eq!(MAX_ADAPTIVE_INTERVAL, Duration::from_millis(600));
     assert_eq!(adaptive_interval(Duration::ZERO), SYNC_INTERVAL);
-    assert_eq!(adaptive_interval(Duration::from_millis(20)), SYNC_INTERVAL);
+    assert_eq!(adaptive_interval(Duration::from_millis(7)), SYNC_INTERVAL);
+    assert_eq!(adaptive_interval(Duration::from_millis(8)), SYNC_INTERVAL);
     assert_eq!(
-        adaptive_interval(Duration::from_millis(55)),
-        Duration::from_millis(110),
+        adaptive_interval(Duration::from_millis(25)),
+        Duration::from_millis(200),
     );
     assert_eq!(
-        adaptive_interval(Duration::from_millis(101)),
-        Duration::from_millis(202),
+        adaptive_interval(Duration::from_millis(55)),
+        Duration::from_millis(440),
+    );
+    assert_eq!(
+        adaptive_interval(Duration::from_millis(75)),
+        MAX_ADAPTIVE_INTERVAL,
     );
     assert_eq!(
         adaptive_interval(Duration::from_millis(200)),
@@ -175,7 +181,7 @@ fn post_dispatch_cooldown_and_adaptive_interval_prevent_slow_sync_self_trigger()
     assert_eq!(state, State::Cooldown { last_sync: t_done });
 
     let interval = adaptive_interval(dispatch_dur);
-    assert_eq!(interval, Duration::from_millis(110));
+    assert_eq!(interval, Duration::from_millis(440));
 
     // Next frame arrives 16 ms after sync finished (71 ms after `t0`, which would have been
     // nearly expired under a pre-dispatch 80 ms timestamp). Must NOT fire immediately!
@@ -597,7 +603,7 @@ fn full_sync_duration_measures_tree_update_plus_dispatch_for_adaptive_interval()
     assert!(link.update_paced(rt.core_mut(), &mut throttle, base).is_some());
 
     // Simulate a streaming sync where tree building took 45 ms and OS push_update took 15 ms
-    // (60 ms total -> adaptive_interval = 120 ms, NOT 80 ms from the 15 ms dispatch alone).
+    // (60 ms total -> adaptive_interval = 480 ms, NOT 120 ms from the 15 ms dispatch alone).
     rt.update(|s, _| s.content.push_str(" world"));
     rt.frame(1.0 / 120.0);
     assert!(rt.core().a11y_streaming_active());
@@ -625,7 +631,7 @@ fn full_sync_duration_measures_tree_update_plus_dispatch_for_adaptive_interval()
     );
     assert!(synced);
     assert_eq!(last_sync_dur, Duration::from_millis(60));
-    assert_eq!(adaptive_interval(last_sync_dur), Duration::from_millis(120));
+    assert_eq!(adaptive_interval(last_sync_dur), Duration::from_millis(480));
     assert_eq!(
         throttle,
         State::Cooldown {
@@ -647,7 +653,346 @@ fn full_sync_duration_measures_tree_update_plus_dispatch_for_adaptive_interval()
     );
     assert!(
         !synced_mid,
-        "90 ms after 60 ms full sync must stay held inside 120 ms adaptive interval",
+        "90 ms after 60 ms full sync must stay held inside 480 ms adaptive interval",
     );
-    assert_eq!(throttle.deadline(), Some(base + Duration::from_millis(180)));
+    assert_eq!(throttle.deadline(), Some(base + Duration::from_millis(540)));
+}
+
+#[test]
+fn pane_resize_drag_and_geometry_only_hover_input_commits_stay_deferred_while_semantic_clicks_flush() {
+    use crate::a11y::tree::dirty_state;
+    use crate::{Drag, row};
+
+    struct PaneApp {
+        sidebar_w: f32,
+        hovered: bool,
+        slider_val: f64,
+        clicks: u32,
+    }
+
+    fn view(s: &PaneApp, _: &mut Cx<PaneApp>) -> El {
+        col()
+            .key("root")
+            .size(360.0, 220.0)
+            .child(
+                row()
+                    .h(80.0)
+                    .child(el().key("sidebar").role("region").label("Sidebar").w(s.sidebar_w).h(80.0))
+                    .child(
+                        el().key("divider")
+                            .role("separator")
+                            .label("Resize")
+                            .size(16.0, 80.0)
+                            .on_drag(|s: &mut PaneApp, d: &mut Drag, _| {
+                                s.sidebar_w = (120.0 + d.dx).clamp(60.0, 240.0);
+                            }),
+                    ),
+            )
+            .child(
+                el().key("hover-pad")
+                    .role("region")
+                    .label("Hover")
+                    .size(120.0, 30.0)
+                    .opacity(if s.hovered { 0.85 } else { 1.0 })
+                    .on_hover(|s: &mut PaneApp| s.hovered = true),
+            )
+            .child(
+                el().key("slider")
+                    .role("slider")
+                    .label("Gain")
+                    .range_value(s.slider_val, 0.0, 100.0)
+                    .size(160.0, 30.0)
+                    .on_drag(|s: &mut PaneApp, d: &mut Drag, _| {
+                        s.slider_val = (20.0 + f64::from(d.dx)).clamp(0.0, 100.0);
+                    }),
+            )
+            .child(
+                el().key("action-btn")
+                    .role("button")
+                    .label(format!("Action {}", s.clicks))
+                    .size(120.0, 30.0)
+                    .focusable(true)
+                    .on_press(|s: &mut PaneApp| s.clicks += 1),
+            )
+    }
+
+    let mut rt = Runtime::new(
+        PaneApp { sidebar_w: 120.0, hovered: false, slider_val: 20.0, clicks: 0 },
+        view,
+        (360.0, 220.0),
+        Env::new(true, 1.0),
+    );
+    rt.frame(0.0);
+
+    let mut link = AccessibilityLink::new();
+    let mut throttle = State::default();
+    let t0 = crate::time::now();
+    link.activate();
+    let _ = link.receive_core(rt.core_mut(), "PaneResize");
+    assert!(link.update_paced(rt.core_mut(), &mut throttle, t0).is_some());
+
+    // 1. Geometry-only pane-resize drag commits with CommitWhy::INPUT on every move while
+    //    pointer_captured() == true: must stay strictly deferred in State::Defer (0 mid-drag flushes).
+    let (dx, dy) = rt.find("divider").expect("divider");
+    rt.pointer_move(dx, dy);
+    rt.pointer_down(dx, dy);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.pointer_captured());
+    assert!(link.update_paced(rt.core_mut(), &mut throttle, t0).is_none());
+    assert_eq!(throttle, State::Defer { cap_due: t0 + MOTION_MAX_DEFER });
+
+    for step in 1..=4u32 {
+        rt.pointer_move(dx + step as f32 * 12.0, dy);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.pointer_captured());
+        assert_ne!(
+            rt.core().semantic_view().a11y_commit_why() & crate::runtime::CommitWhy::INPUT,
+            0,
+            "pane-resize drag commit must carry CommitWhy::INPUT"
+        );
+        assert!(!dirty_state(rt.core().semantic_view()).urgent_semantic_dirty);
+        assert!(
+            link.update_paced(
+                rt.core_mut(),
+                &mut throttle,
+                t0 + Duration::from_millis(u64::from(step) * 16),
+            )
+            .is_none(),
+            "geometry-only pane-resize drag step {step} must remain deferred"
+        );
+        assert_eq!(throttle, State::Defer { cap_due: t0 + MOTION_MAX_DEFER });
+    }
+
+    // Releasing the divider settles motion and flushes the final pane bounds once.
+    rt.pointer_up(dx + 48.0, dy);
+    rt.frame(1.0 / 60.0);
+    for _ in 0..180 {
+        if !rt.core().a11y_non_streaming_motion_active() {
+            break;
+        }
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(!rt.core().a11y_non_streaming_motion_active());
+    let settled = link
+        .update_paced(rt.core_mut(), &mut throttle, t0 + Duration::from_millis(80))
+        .expect("pane-resize release must flush final bounds");
+    assert!(settled
+        .nodes
+        .iter()
+        .any(|(_, n)| n.author_id() == Some("sidebar")
+            && n.bounds().is_some_and(|b| (b.width() - 168.0).abs() < 1.0)));
+    assert_eq!(throttle, State::Rest);
+
+    // 2. Slider drag updating range_value still flushes immediately (0 ms) via urgent_non_commit.
+    let t_slider = t0 + Duration::from_millis(120);
+    let (sx, sy) = rt.find("slider").expect("slider");
+    rt.pointer_move(sx, sy);
+    rt.pointer_down(sx, sy);
+    rt.pointer_move(sx + 20.0, sy);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.pointer_captured());
+    assert!(
+        link.update_paced(rt.core_mut(), &mut throttle, t_slider).is_some(),
+        "slider range_value drag must flush immediately even while pointer is captured"
+    );
+    rt.pointer_up(sx + 20.0, sy);
+    rt.frame(1.0 / 60.0);
+    let _ = link.update_paced(rt.core_mut(), &mut throttle, t_slider + Duration::from_millis(16));
+
+    // 3. Geometry/visual-only hover commit (CommitWhy::INPUT, !dragging) during a layout spring
+    //    stays deferred, while a discrete semantic button click flushes at 0 ms.
+    let t_spring = t_slider + Duration::from_millis(40);
+    rt.update(|s, tx| {
+        s.sidebar_w = 220.0;
+        tx.motion(Spring::new(0.35, 0.0));
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(link.update_paced(rt.core_mut(), &mut throttle, t_spring).is_none());
+
+    let (hx, hy) = rt.find("hover-pad").expect("hover-pad");
+    rt.pointer_move(hx, hy);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.hovered);
+    assert!(!rt.pointer_captured());
+    assert!(rt.core().a11y_non_streaming_motion_active());
+    assert!(
+        link.update_paced(rt.core_mut(), &mut throttle, t_spring + Duration::from_millis(16))
+            .is_none(),
+        "visual-only hover CommitWhy::INPUT during active spring must stay deferred"
+    );
+
+    let (bx, by) = rt.find("action-btn").expect("action-btn");
+    rt.pointer_move(bx, by);
+    rt.pointer_down(bx, by);
+    rt.pointer_up(bx, by);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.clicks, 1);
+    assert!(rt.core().a11y_non_streaming_motion_active());
+    assert!(
+        link.update_paced(rt.core_mut(), &mut throttle, t_spring + Duration::from_millis(24))
+            .is_some(),
+        "discrete button press updating accessible label must flush at 0 ms during active spring"
+    );
+}
+
+#[test]
+fn commit_free_growth_fold_and_reveal_fade_tail_defer_with_zero_mid_animation_syncs() {
+    use crate::{GrowthSpec, LiveRegion};
+
+    struct FoldStreamApp {
+        expanded: bool,
+        content: String,
+    }
+    fn view(s: &FoldStreamApp, _: &mut Cx<FoldStreamApp>) -> El {
+        let mut growth = GrowthSpec::default();
+        growth.spring = Spring::new(0.4, 0.0);
+        col()
+            .key("root")
+            .size(320.0, 260.0)
+            .child(
+                col()
+                    .key("stack")
+                    .growth(growth)
+                    .w_full()
+                    .child(
+                        el().key("fold-card")
+                            .role("region")
+                            .label(if s.expanded { "Expanded" } else { "Collapsed" })
+                            .w_full()
+                            .h(if s.expanded { 140.0 } else { 24.0 }),
+                    )
+                    .child(
+                        el().key("below")
+                            .role("region")
+                            .label("Footer")
+                            .w_full()
+                            .h(24.0),
+                    ),
+            )
+            .child(
+                text(s.content.clone())
+                    .key("fade-text")
+                    .w_full()
+                    .wrap()
+                    .font(crate::tok::type_::BODY)
+                    .reveal(0.35),
+            )
+    }
+
+    let mut rt = Runtime::new(
+        FoldStreamApp { expanded: false, content: "seed".to_owned() },
+        view,
+        (320.0, 260.0),
+        Env::new(true, 1.0),
+    );
+    rt.frame(0.0);
+    let mut link = AccessibilityLink::new();
+    let mut throttle = State::default();
+    let t0 = crate::time::now();
+    link.activate();
+    let _ = link.receive_core(rt.core_mut(), "FoldStream");
+    assert!(link.update_paced(rt.core_mut(), &mut throttle, t0).is_some());
+
+    // 1. Unfold via .growth(...): frame 0 commits and syncs once; all subsequent commit-free
+    //    height-interpolation frames enter State::Defer with 0 mid-animation syncs (< 1000 ms)
+    //    and flush cleanly once on settle with final bounds.
+    rt.update(|s, _| s.expanded = true);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.core().a11y_streaming_active(), "growth unfold must arm GROWTH");
+    assert!(link.update_paced(rt.core_mut(), &mut throttle, t0).is_some());
+
+    let mut now = t0;
+    let mut mid_syncs = 0usize;
+    let mut saw_defer = false;
+    for _ in 0..55 {
+        rt.frame(1.0 / 60.0);
+        now += Duration::from_millis(16);
+        if !rt.core().a11y_streaming_active() {
+            break;
+        }
+        if link.update_paced(rt.core_mut(), &mut throttle, now).is_some() {
+            mid_syncs += 1;
+        }
+        if throttle.is_deferred() {
+            saw_defer = true;
+        }
+    }
+    assert_eq!(mid_syncs, 0, "commit-free .growth unfold must emit 0 mid-animation syncs");
+    assert!(saw_defer, "commit-free .growth unfold must enter State::Defer past cooldown");
+    while rt.core().a11y_streaming_active() {
+        rt.frame(1.0 / 60.0);
+    }
+    let settled = link
+        .update_paced(rt.core_mut(), &mut throttle, now + Duration::from_millis(16))
+        .expect("settle turn must flush final growth bounds once");
+    assert_eq!(throttle, State::Rest);
+    assert!(settled
+        .nodes
+        .iter()
+        .any(|(_, n)| n.author_id() == Some("below")
+            && n.bounds().is_some_and(|b| (b.y0 - 140.0).abs() < 1.0)));
+
+    // 2. Urgent commit-free update (Tx::announce) during State::Cooldown flushes at 0 ms while
+    //    preserving State::Cooldown so the next ordinary streaming commit still respects adaptive
+    //    backoff instead of resetting Cooldown -> Defer and firing immediately.
+    let t_cd = now + Duration::from_millis(40);
+    rt.update(|s, _| s.content.push_str(" cd token"));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.core().a11y_streaming_active());
+    assert!(link.update_paced_with_interval(rt.core_mut(), &mut throttle, t_cd, Duration::from_millis(200)).is_some());
+    assert_eq!(throttle, State::Cooldown { last_sync: t_cd });
+    let _ = rt.update_if(|_, tx| { tx.announce("Status", LiveRegion::Polite); false });
+    rt.frame(1.0 / 60.0);
+    let t_urg = t_cd + Duration::from_millis(20);
+    assert!(link.update_paced_with_interval(rt.core_mut(), &mut throttle, t_urg, Duration::from_millis(200)).is_some());
+    assert_eq!(throttle, State::Cooldown { last_sync: t_urg }, "urgent commit-free update must preserve Cooldown");
+    rt.update(|s, _| s.content.push_str(" next"));
+    rt.frame(1.0 / 60.0);
+    assert!(
+        link.update_paced_with_interval(rt.core_mut(), &mut throttle, t_urg + Duration::from_millis(50), Duration::from_millis(200)).is_none(),
+        "ordinary streaming commit after urgent Cooldown flush must remain held under adaptive interval",
+    );
+    assert_eq!(throttle.deadline(), Some(t_urg + Duration::from_millis(200)));
+
+    // 3. Post-commit .reveal(...) fade tail: commit syncs once; commit-free fade frames enter
+    //    State::Defer with 0 mid-fade syncs, flush at 0 ms on urgent announcement, and return to Rest.
+    let t_rev = t_urg + Duration::from_millis(220);
+    rt.update(|s, _| s.content.push_str(" trailing reveal words"));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.core().a11y_streaming_active());
+    assert!(link.update_paced(rt.core_mut(), &mut throttle, t_rev).is_some());
+
+    let mut rev_now = t_rev;
+    let mut rev_mid_syncs = 0usize;
+    let mut rev_saw_defer = false;
+    for _ in 0..10 {
+        rt.frame(1.0 / 60.0);
+        rev_now += Duration::from_millis(16);
+        assert!(rt.core().a11y_streaming_active(), "reveal fade tail still active");
+        if link.update_paced(rt.core_mut(), &mut throttle, rev_now).is_some() {
+            rev_mid_syncs += 1;
+        }
+        if throttle.is_deferred() {
+            rev_saw_defer = true;
+        }
+    }
+    assert_eq!(rev_mid_syncs, 0, "commit-free .reveal fade tail must emit 0 mid-fade syncs");
+    assert!(rev_saw_defer, "commit-free .reveal fade tail must enter State::Defer");
+
+    // Urgent announcement flushes at 0 ms even while deferred in the reveal fade tail.
+    let _ = rt.update_if(|_, tx| {
+        tx.announce("Urgent", LiveRegion::Polite);
+        false
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(
+        link.update_paced(rt.core_mut(), &mut throttle, rev_now + Duration::from_millis(4))
+            .is_some(),
+        "urgent announcement must flush at 0 ms during deferred reveal fade tail",
+    );
+    while rt.core().a11y_streaming_active() {
+        rt.frame(1.0 / 60.0);
+    }
+    let _ = link.update_paced(rt.core_mut(), &mut throttle, rev_now + Duration::from_millis(20));
+    assert_eq!(throttle, State::Rest);
 }

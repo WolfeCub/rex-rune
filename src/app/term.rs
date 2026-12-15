@@ -1545,21 +1545,45 @@ fn row_pass(
         .motion(STILL);
     // Images below text belong between the background and glyph passes.
     if pass != RowPass::Text {
+        let mut translucent_bgs: Vec<El> = Vec::new();
         let mut start = 0;
         while start < cells.len() {
             let bg = cells[start].bg;
+            let translucent = colors.transparent_cell_bg
+                && cells[start].explicit_bg
+                && !cells[start].style.inverse;
             let mut end = start + 1;
-            while end < cells.len() && cells[end].bg == bg {
+            while end < cells.len()
+                && cells[end].bg == bg
+                && (colors.transparent_cell_bg
+                    && cells[end].explicit_bg
+                    && !cells[end].style.inverse)
+                    == translucent
+            {
                 end += 1;
             }
             if bg != frame_bg {
-                row = row.child(
-                    el().absolute(start as f32 * cw, 0.)
-                        .size((end - start) as f32 * cw, ch)
-                        .fill(rgb(bg)),
-                );
+                let rect = el()
+                    .absolute(start as f32 * cw, 0.)
+                    .size((end - start) as f32 * cw, ch)
+                    .fill(rgb(bg));
+                if translucent {
+                    translucent_bgs.push(rect);
+                } else {
+                    row = row.child(rect);
+                }
             }
             start = end;
+        }
+        if !translucent_bgs.is_empty() {
+            row = row.child(
+                el().w_full()
+                    .h(ch)
+                    .blend_mode(rune::BlendMode::SrcAtop)
+                    .instant_changes()
+                    .motion(STILL)
+                    .children(translucent_bgs),
+            );
         }
         for &(a, b, selected) in marks.search {
             let mark = el()
@@ -1909,6 +1933,8 @@ pub struct TermColors {
     /// Keep a background colour a program set for its pane (OSC 11) instead of substituting
     /// `background`.
     pub keep_program_background: bool,
+    /// Apply the window's background opacity to explicit cell backgrounds too (`SrcAtop`).
+    pub transparent_cell_bg: bool,
 }
 impl Default for TermColors {
     fn default() -> Self {
@@ -1931,6 +1957,7 @@ impl TermColors {
             search_match: palette.accent,
             search_text: palette.on_accent,
             keep_program_background: false,
+            transparent_cell_bg: false,
         }
     }
 
@@ -1943,6 +1970,12 @@ impl TermColors {
     /// Whether a program-set default background (OSC 11) keeps its own colour.
     pub fn with_program_background(mut self, keep: bool) -> Self {
         self.keep_program_background = keep;
+        self
+    }
+
+    /// Whether explicit cell backgrounds inherit the window's background opacity.
+    pub fn with_transparent_cell_bg(mut self, transparent: bool) -> Self {
+        self.transparent_cell_bg = transparent;
         self
     }
 

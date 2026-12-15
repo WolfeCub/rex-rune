@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- **Background opacity.** On Linux, Settings → Interface → Appearance has **Background opacity**, 100% by default, so the desktop shows through the window and terminal background while text, the cursor, selections and controls stay opaque. **Background opacity for coloured cells** makes cells a program colours translucent too. Both follow Ghostty's `background-opacity` and `background-opacity-cells`, and `--background-opacity` sets it for one launch. On X11 it needs a compositing manager; without one the window stays opaque. Thanks to Ian Weller ([@maladroitthief](https://github.com/maladroitthief)) for the implementation ([#392](https://github.com/shuv1337/rex-rune/issues/392)).
+
 ## 0.21.0 - 2026-12-14
 
 Fedora, Enterprise Linux 10 and openSUSE users can now install and update Rex Rune from a signed RPM repository. Shortcuts, key modes and custom actions from this computer's Rex config work in sessions on other hosts. Terminal fonts gain weights and apply at once, and the cursor can blink. Rounded window corners and an Undo Close time limit are new settings, and Rex Rune negotiates Rex Server API 41.

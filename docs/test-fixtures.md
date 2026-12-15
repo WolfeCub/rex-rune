@@ -27,9 +27,10 @@ A test that writes files owns them, and nothing else's.
 - `src/download/tests.rs`: `Temp` for the download core's tests, made the same way.
 - `src/app/downloads_tests.rs`: each test's downloads folder is a `Folder`, not a bare path.
 - `src/app/mock_rex_tests.rs`: `MockRex`, the thread and localhost port of a mock Rex server
-  that a real host worker connects to. Dropping it stops the server wherever it waits and joins
-  the thread (within 5 seconds, so a drop never hangs), so a test that fails before the worker
-  connects leaves no thread or open port behind (#404). The app's `HoldingRex` and home `Fake`
+  that a real host worker connects to. Dropping it stops the server wherever it waits and waits
+  up to 5 seconds to join the thread, so a drop never hangs and a test that fails before the
+  worker connects leaves no thread or open port behind (#404). A thread still running after
+  that is left detached, with a line on stderr. The app's `HoldingRex` and home `Fake`
   servers use it. The connection tests' servers run as tasks on the test's own runtime and end
   with it.
 

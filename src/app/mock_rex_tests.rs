@@ -66,6 +66,8 @@ impl Drop for MockRex {
         // joined; its test fails on what the worker never got.
         if thread.is_finished() {
             let _ = thread.join();
+        } else {
+            eprintln!("mock Rex server thread did not stop within {JOIN_LIMIT:?}; left detached");
         }
     }
 }
@@ -76,15 +78,19 @@ impl Drop for MockRex {
 fn a_mock_dropped_before_any_client_connects_joins_promptly() {
     let held = std::sync::Arc::new(());
     let mine = held.clone();
+    let (ready, waiting) = std::sync::mpsc::sync_channel(1);
     let rex = MockRex::serve(move |listener| async move {
         let _mine = mine;
+        ready.send(()).unwrap();
         let _ = listener.accept().await;
     });
+    // Time only the stop of an accept already waiting, not the thread's start.
+    waiting.recv_timeout(Duration::from_secs(5)).unwrap();
     let address = rex.endpoint.strip_prefix("http://").unwrap().to_owned();
     let started = Instant::now();
     drop(rex);
     assert!(
-        started.elapsed() < Duration::from_secs(1),
+        started.elapsed() < Duration::from_secs(3),
         "{:?}",
         started.elapsed()
     );

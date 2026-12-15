@@ -60,6 +60,8 @@ mod key_mode_tests;
 mod launch_tests;
 #[path = "menu_tests.rs"]
 mod menu_tests;
+#[path = "mock_rex_tests.rs"]
+mod mock_rex_tests;
 #[path = "navigation_tests.rs"]
 mod navigation_tests;
 #[path = "nerd_symbols_tests.rs"]

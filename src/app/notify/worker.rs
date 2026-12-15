@@ -99,6 +99,8 @@ pub struct Ledger {
     live: Vec<(u32, Note)>,
     /// Notifications whose click was already followed.
     clicked: Vec<u32>,
+    pub(super) retry_at: Option<tokio::time::Instant>,
+    retries: u8,
 }
 
 impl Ledger {
@@ -116,7 +118,7 @@ impl Ledger {
             .find(|(live, _)| *live == id)
             .and_then(|(_, n)| n.note_gen)
         {
-            self.coord.reconcile(&[], &[generation]);
+            let _ = self.coord.reconcile(&[], &[generation]);
         }
         self.live.retain(|(live, _)| *live != id);
         self.clicked.retain(|clicked| *clicked != id);
@@ -200,7 +202,20 @@ impl Ledger {
     }
 
     pub(super) async fn dismiss(&mut self, bus: &mut impl Backend, previous: &[u64]) {
-        let close = self.coord.reconcile(&self.generations(), previous);
+        self.retry_at = None;
+        let Some(close) = self.coord.reconcile(&self.generations(), previous) else {
+            // The datagram has already been consumed. Retry only the shared
+            // read, never a desktop close or an unsuccessful send.
+            if self.coordinated() && self.retries < 3 {
+                self.retries += 1;
+                self.retry_at =
+                    Some(tokio::time::Instant::now() + std::time::Duration::from_millis(250));
+            } else {
+                self.retries = 0;
+            }
+            return;
+        };
+        self.retries = 0;
         if close.is_empty() {
             return;
         }

@@ -99,6 +99,52 @@ fn a_quiet_viewer_suppresses_an_unknown_tab_and_late_reports() {
 }
 
 #[test]
+fn a_disconnected_focused_window_does_not_silence_a_connected_peer() {
+    let (_dir, [mut a, mut b]) = pair();
+    a.window_focus(true);
+    a.hosts[0].model.connected = false;
+    a.track_activity(0);
+    set_activity(&mut b, "block:a", &[("", record(Error, true))]);
+    b.deliver_program_notices(0, vec![notice()]);
+    assert_eq!(b.notification_outbox.sent.len(), 2);
+}
+
+#[test]
+fn a_disabled_window_observes_the_first_occurrence_before_seeing_the_second() {
+    let (_dir, [mut a, mut b]) = pair();
+    a.settings.notifications.system_notifications = false;
+    a.settings.notifications.play_sounds = false;
+    for ws in [&mut a, &mut b] {
+        ws.deliver_program_notices(0, vec![notice()]);
+        set_activity(ws, "block:a", &[("", record(Error, true))]);
+        set_activity(ws, "block:a", &[("", record(Working, true))]);
+    }
+    assert_eq!(b.notification_outbox.sent.len(), 2);
+    a.window_focus(true);
+    a.deliver_program_notices(0, vec![notice()]);
+    set_activity(&mut a, "block:a", &[("", record(Error, true))]);
+    a.window_focus(false);
+    b.deliver_program_notices(0, vec![notice()]);
+    set_activity(&mut b, "block:a", &[("", record(Error, true))]);
+    assert_eq!(b.notification_outbox.sent.len(), 2);
+    assert!(a.notification_outbox.sent.is_empty());
+}
+
+#[test]
+fn only_a_successful_activity_replacement_withdraws_the_other_senders_note() {
+    let (_dir, [mut a, mut b]) = pair();
+    set_activity(&mut a, "block:a", &[("", record(Blocked, true))]);
+    b.notification_outbox.send_failure = Some(crate::app::notify::Service::Rejected);
+    set_activity(&mut b, "block:a", &[("", record(Error, true))]);
+    a.notification_outbox.wake();
+    assert!(a.notification_outbox.closed.is_empty());
+    assert_eq!(a.notification_outbox.ledger.remembered(), 1);
+    set_activity(&mut b, "block:a", &[("", record(Done, true))]);
+    a.notification_outbox.wake();
+    assert_eq!(a.notification_outbox.closed, [1]);
+}
+
+#[test]
 fn both_connected_slots_suppress_even_when_only_one_has_the_keyboard() {
     let dir = tempfile::tempdir().unwrap();
     let (mut a, _rx) = slots_tests::two_hosts(true, (1024., 700.));

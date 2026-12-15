@@ -62,7 +62,10 @@ impl Socket {
     pub fn bind(path: &Path) -> io::Result<Self> {
         use std::os::unix::fs::PermissionsExt;
         let socket = tokio::net::UnixDatagram::bind(path)?;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+        if let Err(error) = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)) {
+            let _ = std::fs::remove_file(path);
+            return Err(error);
+        }
         Ok(Self { socket })
     }
 
@@ -122,22 +125,49 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn seeing_a_tab_wakes_the_sender_on_its_private_socket() {
+    async fn reset_restores_the_senders_socket_focus_and_generation_floor() {
         let dir = tempfile::tempdir().unwrap();
         let a = Coordinator::in_dir(dir.path());
         let b = Coordinator::in_dir(dir.path());
         let server = Server::new(&Default::default(), "host");
-        let generation = a
+        let old = a
             .claim_activity(server.activity("s", "w", ProgramState::Done), true, false)
             .note_gen
             .unwrap();
         let bell = a.listen().unwrap();
+        let mut front = SeenSnapshot::default();
+        front.add(&server, "s", "visible", std::iter::empty());
+        assert!(a.publish(&front));
+        let runtime = dir.path().join("notifications-v1");
+        std::fs::write(runtime.join("state.json"), "bad record").unwrap();
+        let generation = a
+            .claim_activity(server.activity("s", "w", ProgramState::Error), true, false)
+            .note_gen
+            .unwrap();
+        assert!(generation > old);
+        assert!(
+            !b.claim_activity(
+                server.activity("s", "visible", ProgramState::Done),
+                true,
+                false
+            )
+            .desktop
+        );
         let mut seen = SeenSnapshot::default();
         seen.add(&server, "s", "w", std::iter::empty());
         b.publish(&seen);
         tokio::time::timeout(std::time::Duration::from_secs(1), bell.recv())
             .await
             .unwrap();
-        assert_eq!(a.reconcile(&[generation], &[]), [generation]);
+        assert_eq!(a.reconcile(&[old, generation], &[]).unwrap(), [generation]);
+        std::fs::remove_file(runtime.join("state.json")).unwrap();
+        a.unregister();
+        assert!(!std::fs::read_dir(runtime).unwrap().any(|entry| {
+            entry
+                .unwrap()
+                .path()
+                .extension()
+                .is_some_and(|e| e == "sock")
+        }));
     }
 }

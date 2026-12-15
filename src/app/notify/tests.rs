@@ -79,6 +79,40 @@ fn a_refused_close_is_not_trouble_but_an_unanswered_one_is() {
     assert_eq!(out.closed.len(), 3, "and the rest are not tried later");
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_busy_record_after_a_wake_is_retried_without_another_datagram() {
+    use rex_rune::notify_coord::{Coordinator, SeenSnapshot, Server};
+    let dir = tempfile::tempdir().unwrap();
+    let sender = Coordinator::in_dir(dir.path());
+    let viewer = Coordinator::in_dir(dir.path());
+    let server = Server::new(&Default::default(), "host");
+    let mut n = note("one", Kind::Activity(Blocked));
+    n.note_gen = sender
+        .claim_activity(server.activity("session", "one", Blocked), true, false)
+        .note_gen;
+    let mut out = Outbox::default();
+    out.ledger.coord = sender;
+    out.execute(Command::Send(n));
+    let mut front = SeenSnapshot::default();
+    front.add(&server, "session", "one", std::iter::empty());
+    viewer.publish(&front);
+    let lock = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .open(dir.path().join("notifications-v1/state.lock"))
+        .unwrap();
+    lock.lock().unwrap();
+    out.wake();
+    assert!(out.closed.is_empty());
+    drop(lock);
+    let now = tokio::time::Instant::now();
+    wait_for_dismissal(None, out.ledger.retry_at).await;
+    assert_eq!(now.elapsed(), std::time::Duration::from_millis(250));
+    out.wake();
+    assert_eq!(out.closed, [1]);
+    assert!(out.ledger.retry_at.is_none());
+}
+
 #[test]
 fn a_click_leads_once_and_a_replacement_with_its_id_is_a_new_notification() {
     let mut out = Outbox::default();

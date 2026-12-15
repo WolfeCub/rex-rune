@@ -13,7 +13,7 @@ use rex_rune::connection::{
         BlockedKind, ProgramState, StatusRecord, TERMINAL as TERMINAL_CREATOR, TerminalProgress,
     },
 };
-use rex_rune::notify_coord::{SeenSnapshot, Server};
+use rex_rune::notify_coord::{Claim, Request, SeenSnapshot, Server};
 use rexrs::api::session;
 use rune::{El, Tx, el, row};
 use std::{borrow::Cow, collections::HashMap};
@@ -364,7 +364,7 @@ impl Workspace {
         }
         let mut include = |slot| {
             if let Some(cx) = self.slot_ctx(slot)
-                && (slot.is_none() || cx.model.connected)
+                && cx.model.connected
                 && let (Some(session), Some(window)) = (cx.session, cx.window)
                 && let Some(id) = window.window_id.as_deref()
             {
@@ -478,13 +478,8 @@ impl Workspace {
                 let shown = if done { ProgramState::Done } else { state };
                 let latch = news && !seen && shown == ProgramState::Done;
                 now.insert(key.clone(), (state, seen, latch));
-                if news && seen {
-                    self.notify_coord.record_locally_seen_occurrence(
-                        self.notification_server(index)
-                            .activity(session, &window_id, shown),
-                    );
-                } else if news {
-                    notes.push((shown, session.clone(), window_id, activity));
+                if news {
+                    notes.push((shown, session.clone(), window_id, activity, seen));
                 }
             }
         }
@@ -507,8 +502,37 @@ impl Workspace {
         for target in seen_tabs {
             self.close_tab_notification(target);
         }
-        for (state, session, window, activity) in notes {
-            self.notify_state(index, state, session, window, &activity);
+        if notes.is_empty() {
+            return;
+        }
+        let server = self.notification_server(index);
+        let config = &self.settings.notifications;
+        let requests = notes
+            .iter()
+            .map(|(state, session, window, _, seen)| {
+                let enabled = !self.tab_muted(index, window)
+                    && match state {
+                        ProgramState::Working => config.working,
+                        ProgramState::Blocked => config.blocked,
+                        ProgramState::Error => config.error,
+                        ProgramState::Done => config.done,
+                        ProgramState::Idle => false,
+                    };
+                Request {
+                    event: server.activity(session, window, *state),
+                    seen: *seen,
+                    desktop: enabled && config.system_notifications,
+                    sound: enabled
+                        && config.play_sounds
+                        && super::sounds::Sound::for_state(*state).is_some(),
+                }
+            })
+            .collect();
+        for ((state, session, window, activity, _), claim) in notes
+            .into_iter()
+            .zip(self.notify_coord.claim_batch(requests))
+        {
+            self.notify_state(index, state, session, window, &activity, claim);
         }
     }
 
@@ -519,35 +543,14 @@ impl Workspace {
         session: String,
         window: String,
         activity: &TabActivity,
+        claim: Claim,
     ) {
-        let config = &self.settings.notifications;
-        let wanted = match state {
-            ProgramState::Working => config.working,
-            ProgramState::Blocked => config.blocked,
-            ProgramState::Error => config.error,
-            ProgramState::Done => config.done,
-            ProgramState::Idle => false,
-        };
-        // A muted tab stays quiet whatever its programs do.
-        if !wanted || self.tab_muted(index, &window) {
-            return;
-        }
-        let sound = super::sounds::Sound::for_state(state).filter(|_| config.play_sounds);
-        if !config.system_notifications && sound.is_none() {
-            return;
-        }
-        let claim = self.notify_coord.claim_activity(
-            self.notification_server(index)
-                .activity(&session, &window, state),
-            config.system_notifications,
-            sound.is_some(),
-        );
         // The same news, visibility, mute and event-kind decision feeds both channels, so
         // a sound is heard for exactly what a notification would be posted for. That
         // includes the usual way a program finishes: its status record is removed, which
         // leaves the tab with no record at all (and so nothing marked live).
         if claim.sound
-            && let Some(sound) = sound
+            && let Some(sound) = super::sounds::Sound::for_state(state)
         {
             self.sound_request(super::sounds::Request::Event(sound));
         }
@@ -596,29 +599,35 @@ impl Workspace {
         let enabled = self.settings.notifications.system_notifications
             && self.settings.notifications.program_messages;
         let server = self.notification_server(index);
-        for notice in notices {
-            let window = self.hosts[index]
-                .model
-                .views
-                .get(&notice.session)
-                .and_then(|v| {
-                    v.windows
-                        .iter()
-                        .find(|w| blocks(w).any(|b| b == notice.block))
-                        .and_then(|w| w.window_id.clone())
-                });
-            let event = server.program(&notice, window.as_deref());
-            if window
-                .as_deref()
-                .is_some_and(|w| self.tab_seen(index, &notice.session, w))
-            {
-                self.notify_coord.record_locally_seen_occurrence(event);
-                continue;
-            }
-            if !enabled || window.as_deref().is_some_and(|w| self.tab_muted(index, w)) {
-                continue;
-            }
-            let claim = self.notify_coord.claim_program(event);
+        let (notes, requests): (Vec<_>, Vec<_>) = notices
+            .into_iter()
+            .map(|notice| {
+                let window = self.hosts[index]
+                    .model
+                    .views
+                    .get(&notice.session)
+                    .and_then(|v| {
+                        v.windows
+                            .iter()
+                            .find(|w| blocks(w).any(|b| b == notice.block))
+                            .and_then(|w| w.window_id.clone())
+                    });
+                let request = Request {
+                    event: server.program(&notice, window.as_deref()),
+                    seen: window
+                        .as_deref()
+                        .is_some_and(|w| self.tab_seen(index, &notice.session, w)),
+                    desktop: enabled
+                        && !window.as_deref().is_some_and(|w| self.tab_muted(index, w)),
+                    sound: false,
+                };
+                ((notice, window), request)
+            })
+            .unzip();
+        for ((notice, window), claim) in notes
+            .into_iter()
+            .zip(self.notify_coord.claim_batch(requests))
+        {
             if !claim.desktop {
                 continue;
             }

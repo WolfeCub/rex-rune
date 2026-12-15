@@ -148,6 +148,17 @@ pub fn notify_restart_failure(message: &str) -> anyhow::Result<()> {
     super::platform::notify::restart_failure(message)
 }
 
+async fn wait_for_dismissal(bell: Option<&Doorbell>, retry: Option<tokio::time::Instant>) {
+    if let Some(deadline) = retry {
+        tokio::time::sleep_until(deadline).await;
+    } else if let Some(bell) = bell {
+        bell.recv().await;
+    } else {
+        // A long runtime path can exceed the Unix socket path limit.
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+}
+
 /// The worker: run commands, and follow what the desktop does with the notes it was given.
 /// A lost service reports one health update and waits for a later command to reconnect.
 async fn run(notes: flume::Receiver<Command>, handle: AppHandle<Workspace>, coord: Coordinator) {
@@ -160,6 +171,7 @@ async fn run(notes: flume::Receiver<Command>, handle: AppHandle<Workspace>, coor
     let mut shown = ledger.health.clone();
     loop {
         let identity = desktop.identity();
+        let retry = ledger.retry_at;
         let mut test = false;
         tokio::select! {
             command = notes.recv_async() => {
@@ -171,14 +183,7 @@ async fn run(notes: flume::Receiver<Command>, handle: AppHandle<Workspace>, coor
                 }
                 ledger.execute(command, &mut desktop).await;
             }
-            _ = async {
-                if let Some(bell) = &bell {
-                    bell.recv().await;
-                } else {
-                    // A long runtime path can exceed the Unix socket path limit.
-                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-                }
-            }, if ledger.coordinated() => {
+            _ = wait_for_dismissal(bell.as_ref(), retry), if ledger.coordinated() => {
                 ledger.dismiss(&mut desktop, &[]).await;
             }
             event = desktop.event() => match event {

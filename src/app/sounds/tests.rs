@@ -25,6 +25,9 @@ impl Fake {
             .gate
             .take(self.clock)
             .and_then(|p| p.playback(&self.coord));
+        if sound.is_some() {
+            self.gate.next = self.clock + INTERVAL;
+        }
         let check = std::mem::take(&mut self.gate.check);
         if sound.is_some() || check {
             let health = player::attempt(&mut self.player, sound, || false);
@@ -37,6 +40,27 @@ impl Fake {
         }
         self.gate.busy = false;
     }
+}
+
+#[test]
+fn a_denied_playback_does_not_restart_the_local_cooldown() {
+    let dir = tempfile::tempdir().unwrap();
+    let peer = Coordinator::in_dir(dir.path());
+    let mut out = Fake {
+        coord: Coordinator::in_dir(dir.path()),
+        ..Default::default()
+    };
+    assert!(peer.claim_sound_playback(INTERVAL));
+    out.advance(Duration::from_millis(800));
+    out.request(Request::Event(Sound::Error));
+    out.advance(GATHER);
+    assert!(out.player.lookups.is_empty());
+    // Simulate the shared interval ending, without sleeping on the test clock.
+    out.coord = Coordinator::isolated();
+    out.advance(Duration::from_millis(200));
+    out.request(Request::Event(Sound::Done));
+    out.advance(GATHER);
+    assert_eq!(out.player.lookups, [Sound::Done]);
 }
 
 #[test]

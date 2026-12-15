@@ -127,6 +127,13 @@ pub struct Event {
     target: Target,
 }
 
+pub struct Request {
+    pub event: Event,
+    pub seen: bool,
+    pub desktop: bool,
+    pub sound: bool,
+}
+
 #[derive(Serialize, Deserialize)]
 struct Target {
     tab: Option<String>,
@@ -150,7 +157,7 @@ struct Identity {
 
 impl Identity {
     fn socket(self) -> String {
-        format!("wake-{}-{}.sock", self.pid, self.instance)
+        format!("w-{}-{}.sock", self.pid, self.instance)
     }
 }
 
@@ -226,13 +233,6 @@ impl State {
     }
 
     fn post(&mut self, target: Target, owner: Identity, now: u64) -> u64 {
-        // Activity replaces activity. A sender can replace its own id directly;
-        // only a different sender needs to withdraw the previous one.
-        if target.block.is_none() {
-            self.dismiss(|n| {
-                n.owner != owner && n.target.block.is_none() && n.target.tab == target.tab
-            });
-        }
         self.next_note_gen += 1;
         if self.active_notes.len() >= MAX_NOTES {
             self.active_notes.remove(0);
@@ -250,6 +250,9 @@ impl State {
 
 #[derive(Default)]
 struct Cursor {
+    seen: SeenSnapshot,
+    wake_socket: Option<String>,
+    min_next_note_gen: u64,
     min_occurrence_id: u64,
     consumed: HashSet<u64>,
     unregistered: bool,
@@ -296,6 +299,7 @@ impl Coordinator {
 
     pub fn publish(&self, seen: &SeenSnapshot) -> bool {
         self.update(|s, this, _| {
+            this.cursor.lock().unwrap().seen = seen.clone();
             s.windows
                 .iter_mut()
                 .find(|p| p.owner == this.owner)
@@ -310,60 +314,89 @@ impl Coordinator {
         self.update(|s, _, _| s.dismiss(|n| seen.contains(&n.target)));
     }
 
-    pub fn record_locally_seen_occurrence(&self, event: Event) {
-        self.claim(event, false, false, true);
-    }
-
     pub fn claim_activity(&self, event: Event, desktop: bool, sound: bool) -> Claim {
-        self.claim(event, desktop, sound, false)
+        self.claim_batch(vec![Request {
+            event,
+            seen: false,
+            desktop,
+            sound,
+        }])
+        .pop()
+        .unwrap()
     }
 
     pub fn claim_program(&self, event: Event) -> Claim {
-        self.claim(event, true, false, false)
+        self.claim_activity(event, true, false)
     }
 
-    fn claim(&self, event: Event, desktop: bool, sound: bool, seen: bool) -> Claim {
+    /// One lock budget per batch, including reports this window only observes.
+    /// Skipping a muted report would put its next identical report one behind.
+    pub fn claim_batch(&self, requests: Vec<Request>) -> Vec<Claim> {
+        if requests.is_empty() {
+            return Vec::new();
+        }
+        let local: Vec<_> = requests
+            .iter()
+            .map(|r| Claim {
+                desktop: r.desktop && !r.seen,
+                sound: r.sound && !r.seen,
+                note_gen: None,
+            })
+            .collect();
         self.update(|s, this, now| {
-            let suppress = seen || s.windows.iter().any(|p| p.seen.contains(&event.target));
             let mut cursor = this.cursor.lock().unwrap();
-            let existing = s.occurrences.iter_mut().find(|o| {
-                o.fingerprint == event.fingerprint
-                    && o.id >= cursor.min_occurrence_id
-                    && !cursor.consumed.contains(&o.id)
-            });
-            let occurrence = match existing {
-                Some(o) => o,
-                None => {
-                    if s.occurrences.len() >= MAX_OCCURRENCES {
-                        s.occurrences.remove(0);
-                    }
-                    s.occurrences.push(Occurrence {
-                        id: s.next_occurrence_id,
-                        fingerprint: event.fingerprint,
-                        created_at_ms: now,
-                        desktop_claimed: false,
-                        sound_claimed: false,
-                    });
-                    s.next_occurrence_id += 1;
-                    s.occurrences.last_mut().unwrap()
-                }
-            };
-            cursor.consumed.insert(occurrence.id);
-            let won_desktop = desktop && !suppress && !occurrence.desktop_claimed;
-            let won_sound = sound && !suppress && !occurrence.sound_claimed;
-            occurrence.desktop_claimed |= desktop || suppress;
-            occurrence.sound_claimed |= sound || suppress;
-            Claim {
-                desktop: won_desktop,
-                sound: won_sound,
-                note_gen: won_desktop.then(|| s.post(event.target, this.owner, now)),
-            }
+            requests
+                .into_iter()
+                .map(
+                    |Request {
+                         event,
+                         desktop,
+                         sound,
+                         seen,
+                     }| {
+                        let suppress =
+                            seen || s.windows.iter().any(|p| p.seen.contains(&event.target));
+                        let existing = s.occurrences.iter_mut().find(|o| {
+                            o.fingerprint == event.fingerprint
+                                && o.id >= cursor.min_occurrence_id
+                                && !cursor.consumed.contains(&o.id)
+                        });
+                        let occurrence = match existing {
+                            Some(o) => o,
+                            None => {
+                                if s.occurrences.len() >= MAX_OCCURRENCES {
+                                    s.occurrences.remove(0);
+                                }
+                                s.occurrences.push(Occurrence {
+                                    id: s.next_occurrence_id,
+                                    fingerprint: event.fingerprint,
+                                    created_at_ms: now,
+                                    desktop_claimed: false,
+                                    sound_claimed: false,
+                                });
+                                s.next_occurrence_id += 1;
+                                s.occurrences.last_mut().unwrap()
+                            }
+                        };
+                        cursor.consumed.insert(occurrence.id);
+                        let won_desktop = desktop && !suppress && !occurrence.desktop_claimed;
+                        let won_sound = sound && !suppress && !occurrence.sound_claimed;
+                        occurrence.desktop_claimed |= desktop || suppress;
+                        occurrence.sound_claimed |= sound || suppress;
+                        Claim {
+                            desktop: won_desktop,
+                            sound: won_sound,
+                            note_gen: won_desktop.then(|| {
+                                let generation = s.post(event.target, this.owner, now);
+                                cursor.min_next_note_gen = generation + 1;
+                                generation
+                            }),
+                        }
+                    },
+                )
+                .collect()
         })
-        .unwrap_or(Claim {
-            desktop,
-            sound,
-            note_gen: None,
-        })
+        .unwrap_or(local)
     }
 
     pub fn claim_sound_playback(&self, interval: Duration) -> bool {
@@ -383,12 +416,13 @@ impl Coordinator {
 
     /// Retire forgotten generations and take dismissals for live ids only. A wake
     /// that beats Send to the worker must leave its dismissal there for Send.
-    pub fn reconcile(&self, live: &[u64], retired: &[u64]) -> Vec<u64> {
+    pub fn reconcile(&self, live: &[u64], retired: &[u64]) -> Option<Vec<u64>> {
         if live.is_empty() && retired.is_empty() {
-            return vec![];
+            return Some(vec![]);
         }
         self.update(|s, this, _| {
             let mut close = Vec::new();
+            let mut replacements = Vec::new();
             s.active_notes.retain(|n| {
                 if n.owner != this.owner {
                     return true;
@@ -398,24 +432,38 @@ impl Coordinator {
                         close.push(n.note_gen);
                         return false;
                     }
+                    // Only ids accepted by the desktop enter the sender's live
+                    // ledger. A failed or still pending send replaces nothing.
+                    if n.target.block.is_none() {
+                        replacements.push((n.target.tab.clone(), n.note_gen));
+                    }
                     return true;
                 }
                 !retired.contains(&n.note_gen)
             });
+            s.dismiss(|n| {
+                n.owner != this.owner
+                    && n.target.block.is_none()
+                    && replacements
+                        .iter()
+                        .any(|(tab, generation)| n.target.tab == *tab && n.note_gen < *generation)
+            });
             close
         })
-        .unwrap_or_default()
     }
 
     pub fn listen(&self) -> Option<Doorbell> {
         let this = self.0.as_ref()?;
         let name = this.owner.socket();
         let path = this.dir.join(&name);
+        let _ = fs::remove_file(&path);
         let bell = Doorbell {
             socket: Socket::bind(&path).ok()?,
             path,
+            shared: this.clone(),
         };
         self.update(|s, this, _| {
+            this.cursor.lock().unwrap().wake_socket = Some(name.clone());
             s.windows
                 .iter_mut()
                 .find(|p| p.owner == this.owner)
@@ -426,24 +474,24 @@ impl Coordinator {
     }
 
     pub fn unregister(&self) {
+        let Some(this) = &self.0 else { return };
+        let _ = fs::remove_file(this.dir.join(this.owner.socket()));
         self.update(|s, this, _| {
-            // A worker finishing a send during fast exit must not re-register.
-            this.cursor.lock().unwrap().unregistered = true;
-            if s.windows
-                .iter()
-                .any(|p| p.owner == this.owner && p.wake_socket.is_some())
-            {
-                let _ = fs::remove_file(this.dir.join(this.owner.socket()));
-            }
             s.windows.retain(|p| p.owner != this.owner);
             s.active_notes.retain(|n| n.owner != this.owner);
         });
+        // Also stop late worker updates when the exit transaction timed out.
+        *this.cursor.lock().unwrap() = Cursor {
+            unregistered: true,
+            ..Default::default()
+        };
     }
 }
 
 pub struct Doorbell {
     socket: Socket,
     path: PathBuf,
+    shared: Arc<Shared>,
 }
 
 impl Doorbell {
@@ -455,6 +503,7 @@ impl Doorbell {
 impl Drop for Doorbell {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.path);
+        self.shared.cursor.lock().unwrap().wake_socket = None;
     }
 }
 
@@ -517,17 +566,21 @@ impl Shared {
             }
             if let Some(p) = state.windows.iter_mut().find(|p| p.owner == self.owner) {
                 p.updated_ms = now;
+                p.wake_socket.clone_from(&cursor.wake_socket);
                 cursor
                     .consumed
                     .retain(|id| state.occurrences.iter().any(|o| o.id == *id));
             } else {
+                // A reset or expired presence must not orphan an existing
+                // listener, forget focus or reuse a still-live generation.
+                state.next_note_gen = state.next_note_gen.max(cursor.min_next_note_gen);
                 cursor.min_occurrence_id = state.next_occurrence_id;
                 cursor.consumed.clear();
                 state.windows.push(Presence {
                     owner: self.owner,
                     updated_ms: now,
-                    wake_socket: None,
-                    seen: SeenSnapshot::default(),
+                    wake_socket: cursor.wake_socket.clone(),
+                    seen: cursor.seen.clone(),
                 });
             }
         }

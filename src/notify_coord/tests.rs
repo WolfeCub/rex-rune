@@ -108,7 +108,12 @@ fn seen_blocks_cover_unknown_tabs_and_suppression_outlasts_focus() {
     assert!(!b.claim_program(message(None)).desktop);
     let claim = b.claim_activity(activity(Done), true, true);
     assert!(!claim.desktop && !claim.sound);
-    a.record_locally_seen_occurrence(activity(Error));
+    a.claim_batch(vec![Request {
+        event: activity(Error),
+        seen: true,
+        desktop: false,
+        sound: false,
+    }]);
     a.publish(&SeenSnapshot::default());
     assert!(!c.claim_program(message(Some("tab"))).desktop);
     for state in [Done, Error] {
@@ -147,15 +152,16 @@ fn a_dismissal_waits_for_its_sender_and_cannot_take_a_newer_generation() {
         .note_gen
         .unwrap();
     assert!(
-        a.reconcile(&[program], &[]).is_empty(),
+        a.reconcile(&[program], &[]).unwrap().is_empty(),
         "old still in flight"
     );
-    assert_eq!(a.reconcile(&[old, program, new], &[]), [old]);
-    assert_eq!(b.reconcile(&[other], &[]), [other]);
+    assert!(b.reconcile(&[other], &[]).unwrap().is_empty());
+    assert_eq!(a.reconcile(&[old, program, new], &[]).unwrap(), [old]);
+    assert_eq!(b.reconcile(&[other], &[]).unwrap(), [other]);
     b.publish(&front());
     b.publish(&SeenSnapshot::default());
-    assert_eq!(a.reconcile(&[program, new], &[]), [program, new]);
-    assert!(a.reconcile(&[program, new], &[]).is_empty());
+    assert_eq!(a.reconcile(&[program, new], &[]).unwrap(), [program, new]);
+    assert!(a.reconcile(&[program, new], &[]).unwrap().is_empty());
     a.unregister();
     assert!(!a.publish(&front()));
     assert_eq!(b.update(|s, _, _| s.windows.len()), Some(1));
@@ -197,8 +203,27 @@ fn a_stopped_lock_holder_and_unwritable_storage_fail_open() {
     let (dir, [a]) = peers();
     let lock = a.0.as_ref().unwrap().lock().unwrap();
     let start = Instant::now();
-    let claim = a.claim_activity(activity(Done), true, true);
-    assert!(claim.desktop && claim.sound && claim.note_gen.is_none());
+    let batch = (0..32)
+        .map(|i| Request {
+            event: if i % 2 == 0 {
+                activity(Done)
+            } else {
+                message(None)
+            },
+            seen: i == 0,
+            desktop: true,
+            sound: i % 2 == 0,
+        })
+        .collect();
+    let claims = a.claim_batch(batch);
+    assert_eq!(claims.len(), 32);
+    assert!(!claims[0].desktop && !claims[0].sound);
+    assert!(
+        claims[1..]
+            .iter()
+            .all(|c| c.desktop && c.note_gen.is_none())
+    );
+    assert!(claims[2].sound);
     assert!(start.elapsed() < Duration::from_secs(1));
     drop(lock);
     let blocked = dir.path().join("file");
@@ -211,6 +236,7 @@ fn a_stopped_lock_holder_and_unwritable_storage_fail_open() {
 fn bad_records_reset_and_busy_clients_bound_both_lists() {
     let (dir, [a]) = peers();
     let path = dir.path().join("notifications-v1/state.json");
+    let mut previous = 0;
     for bad in [
         "not JSON".into(),
         serde_json::to_string(&State {
@@ -221,7 +247,9 @@ fn bad_records_reset_and_busy_clients_bound_both_lists() {
         .unwrap(),
     ] {
         fs::write(&path, bad).unwrap();
-        assert_eq!(a.claim_program(message(None)).note_gen, Some(1));
+        let generation = a.claim_program(message(None)).note_gen.unwrap();
+        assert!(generation > previous && generation < 1000);
+        previous = generation;
     }
     for _ in 0..MAX_OCCURRENCES + 2 {
         assert!(a.claim_program(message(None)).desktop);

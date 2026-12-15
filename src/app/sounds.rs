@@ -148,7 +148,6 @@ impl Gate {
             return None;
         }
         self.busy = true;
-        self.next = now + INTERVAL;
         self.pending.take()
     }
 }
@@ -282,6 +281,9 @@ fn run(
             (gate.take(now()), std::mem::take(&mut gate.check))
         };
         let sound = pending.and_then(|p| p.playback(&coord));
+        if sound.is_some() {
+            shared.gate.lock().unwrap().next = now() + INTERVAL;
+        }
         if sound.is_some() || check {
             let health = player::attempt(&mut player::System, sound, || {
                 shared.gate.lock().unwrap().stopped

@@ -137,6 +137,7 @@ fn resize_band(e: ResizeEdge) -> El {
 
 pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
     set_palette(s.chrome.palette.clone());
+    theme::set_see_through(s.background_opacity() < 1.);
     let scale = s.ui_scale();
     let viewport = s.viewport.map(|v| v / scale);
     let maximized = cx.is_maximized();
@@ -165,6 +166,8 @@ pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
         && !maximized
         && !full_screen
         && !cx.tiled_edges().is_some_and(|edges| edges.any());
+    // Below 1 only where the desktop can show what is behind the window.
+    let opacity = s.background_opacity();
     let mut root = el()
         .key("root")
         .absolute(0., 0.)
@@ -173,8 +176,9 @@ pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
         .scale(scale)
         .scale_motion(STILL);
     // A rounded window paints the ground once, on the element that is clipped: a second
-    // fill under the same curve would make its antialiased edge more opaque.
-    if !rounded {
+    // fill under the same curve would make its antialiased edge more opaque. So does a
+    // translucent one, where a second fill would make the ground more opaque.
+    if !rounded && opacity >= 1. {
         root = root.fill(rgb(ground()));
     }
     root = root.child(
@@ -287,7 +291,7 @@ pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
         .on_window_focus(|s: &mut Workspace, focused, _| s.window_focus(focused))
         .w_full()
         .h_full()
-        .fill(rgb(ground()))
+        .fill(rgb(ground()).alpha(opacity))
         .on_layout(move |s: &mut Workspace, r| {
             s.window_resized([r[2], r[3]], maximized, full_screen)
         })
@@ -511,7 +515,7 @@ pub fn run(
         None => Settings::load_default()?,
     };
     let size = options.startup_size(&settings);
-    let transparent = platform::chrome::ROUND_WINDOW && settings.interface.rounded_window_corners;
+    let transparent = workspace::transparent_window(&settings, options.background_opacity);
     let (family, fallbacks) = options.fonts(&settings);
     let fonts = fonts::launch(family, fallbacks);
     // Before any window exists: Rune keeps the first id it is given.

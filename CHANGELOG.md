@@ -12,6 +12,7 @@
 
 ### Fixed
 
+- **One notification across windows ([#405](https://github.com/shuv1337/rex-rune/issues/405)).** Opening several Rex Rune windows no longer repeats the same desktop alert or activity sound. Looking at a tab in the focused window keeps it quiet and dismisses its alerts, including those sent by another window. Each window still tracks its own unread activity.
 - Rex Rune connects to SSH hosts whose login shell makes `cat` an alias or function, such as fish with `alias cat=bat`. The command that holds the forward open now runs the host's own `cat` through `sh`, so an alias or function cannot hold back its reply. Before, the forward never confirmed and the connection kept retrying. Thanks to [@daniel-brandenburg](https://github.com/daniel-brandenburg) for the report ([#402](https://github.com/shuv1337/rex-rune/issues/402), [#406](https://github.com/shuv1337/rex-rune/pull/406)).
 - The mock Rex servers in the app's tests stop and join their thread when the test drops them, so a test that fails before the host worker connects leaves no thread or open port behind. Test-only ([#404](https://github.com/shuv1337/rex-rune/issues/404), [#407](https://github.com/shuv1337/rex-rune/pull/407)).
 

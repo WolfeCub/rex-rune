@@ -68,6 +68,8 @@ mod navigation_tests;
 mod nerd_symbols_tests;
 #[path = "notification_tests.rs"]
 mod notification_tests;
+#[path = "notify_coord_tests.rs"]
+mod notify_coord_tests;
 #[path = "opacity_tests.rs"]
 mod opacity_tests;
 #[path = "pane_ergonomics_tests.rs"]

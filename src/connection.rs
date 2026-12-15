@@ -159,6 +159,18 @@ pub struct Options {
     /// Check signed release metadata for updates and exit (0 = up to date, 10 = update available, 1 = error).
     #[arg(long)]
     pub check_update: bool,
+    /// Open a `rex://session` link: a session, or one of its tabs, on a saved host. A Rex
+    /// Rune window already open on this display takes it instead of a new one (Linux).
+    #[arg(
+        value_name = "URL",
+        conflicts_with_all = [
+            "endpoint", "session", "block", "new", "exec", "dir", "title", "hold", "check_update"
+        ]
+    )]
+    pub link: Option<String>,
+    /// The link, read (`Options::try_from_arguments`).
+    #[arg(skip)]
+    pub session_link: Option<crate::session_link::SessionLink>,
     /// Rune's own flags (`--snap out.png`, `--tree`, `--script steps.json`), after `--`.
     #[arg(last = true, hide = true)]
     pub rune: Vec<String>,
@@ -210,6 +222,17 @@ impl Options {
                     })
                 })
                 .collect::<std::result::Result<_, _>>()?;
+        }
+        if let Some(link) = &options.link {
+            // Said without the link: a pairing link carries a secret, and none is repeated.
+            let parsed = crate::session_link::parse(link).map_err(|refusal| {
+                clap::Error::raw(
+                    clap::error::ErrorKind::ValueValidation,
+                    format!("{refusal}\n"),
+                )
+                .with_cmd(&command)
+            })?;
+            options.session_link = Some(parsed);
         }
         Ok(options)
     }

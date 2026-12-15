@@ -135,15 +135,22 @@ impl Workspace {
             })
         });
         if let Some(pending) = &self.navigation.pending {
+            let host = pending.visit.host;
             let result = hosts
                 .iter()
-                .find(|h| h.id == pending.visit.host)
+                .find(|h| h.id == host)
                 .and_then(|h| h.model.navigation_result);
             match result {
-                Some((id, false)) if id == pending.id => self.cancel_navigation(),
+                Some((id, false)) if id == pending.id => {
+                    self.cancel_navigation();
+                    self.link_navigation_ended(host, id, false);
+                }
                 // The worker has applied the visit. Even if focus moved meanwhile,
                 // this request is finished, not waiting to time out.
-                Some((id, true)) if id == pending.id => self.navigation.pending = None,
+                Some((id, true)) if id == pending.id => {
+                    self.navigation.pending = None;
+                    self.link_navigation_ended(host, id, true);
+                }
                 // Neither an unrelated notice nor a stale view acknowledges our request.
                 _ => return,
             }

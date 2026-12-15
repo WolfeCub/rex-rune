@@ -4,7 +4,7 @@
 
 ### Fixed
 
-- Rex Rune connects to SSH hosts whose login shell makes `cat` an alias or function, such as fish with `alias cat=bat`. The command that holds the forward open now runs the host's own `cat` through `sh`, so an alias or function cannot hold back its reply. Before, the forward never confirmed and the connection kept retrying. Thanks to [@daniel-brandenburg](https://github.com/daniel-brandenburg) for the report ([#402](https://github.com/shuv1337/rex-rune/issues/402)).
+- Rex Rune connects to SSH hosts whose login shell makes `cat` an alias or function, such as fish with `alias cat=bat`. The command that holds the forward open now runs the host's own `cat` through `sh`, so an alias or function cannot hold back its reply. Before, the forward never confirmed and the connection kept retrying. Thanks to [@daniel-brandenburg](https://github.com/daniel-brandenburg) for the report ([#402](https://github.com/shuv1337/rex-rune/issues/402), [#406](https://github.com/shuv1337/rex-rune/pull/406)).
 
 ## 0.21.0 - 2026-12-14
 

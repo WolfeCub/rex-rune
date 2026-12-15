@@ -3,6 +3,7 @@ use rex_rune::connection::activity::ProgramState::*;
 
 fn note(window: &str, kind: Kind) -> Note {
     Note {
+        note_gen: None,
         summary: window.into(),
         body: String::new(),
         kind,
@@ -12,6 +13,42 @@ fn note(window: &str, kind: Kind) -> Note {
             window: Some(window.into()),
         }),
     }
+}
+
+#[test]
+fn a_peer_sees_the_tab_during_send_and_a_late_wake_spares_a_reused_id() {
+    use rex_rune::notify_coord::{Coordinator, SeenSnapshot, Server};
+    let dir = tempfile::tempdir().unwrap();
+    let sender = Coordinator::in_dir(dir.path());
+    let viewer = Coordinator::in_dir(dir.path());
+    let server = Server::new(&Default::default(), "host");
+    let mut seen = SeenSnapshot::default();
+    seen.add(&server, "session", "one", std::iter::empty());
+    let send = |out: &mut Outbox, state| {
+        let mut n = note("one", Kind::Activity(state));
+        n.note_gen = sender
+            .claim_activity(server.activity("session", "one", state), true, false)
+            .note_gen;
+        assert!(n.note_gen.is_some());
+        out.execute(Command::Send(n));
+    };
+    let mut out = Outbox::default();
+    out.ledger.coord = sender.clone();
+    let peer = viewer.clone();
+    let front = seen.clone();
+    out.during_send = Some(Box::new(move || {
+        peer.publish(&front);
+        peer.publish(&SeenSnapshot::default());
+    }));
+    send(&mut out, Blocked);
+    assert_eq!(out.closed, [1]);
+    send(&mut out, Error);
+    viewer.dismiss(&seen);
+    send(&mut out, Done);
+    assert_eq!(out.sent.last().unwrap().1, 2);
+    out.wake();
+    assert_eq!(out.closed, [1]);
+    assert_eq!(out.ledger.remembered(), 1);
 }
 
 #[test]

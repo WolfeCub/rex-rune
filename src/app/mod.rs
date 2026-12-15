@@ -551,13 +551,25 @@ pub fn run(
     let terminal = fonts.terminal;
     let restart_request = exit::Target::default();
     let sounds = sounds::Sounds::default();
-    exit::arm(sounds.shutdown(), restart_request.clone(), restart);
+    let coord = if cfg!(test) {
+        rex_rune::notify_coord::Coordinator::isolated()
+    } else {
+        rex_rune::notify_coord::Coordinator::runtime()
+    };
+    exit::arm(
+        sounds.shutdown(),
+        coord.clone(),
+        restart_request.clone(),
+        restart,
+    );
     let mut app = app
         .init(move || {
             let mut workspace = Workspace::new(options, settings, path, handle, terminal);
             workspace.fonts.drawn_in(&fonts);
             workspace.restart = restart_request;
             workspace.sounds = sounds;
+            workspace.notify_coord = coord;
+            workspace.sync_presence();
             workspace.font_catalog();
             workspace.check_compositing();
             match recovery_notice {

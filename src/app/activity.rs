@@ -13,6 +13,7 @@ use rex_rune::connection::{
         BlockedKind, ProgramState, StatusRecord, TERMINAL as TERMINAL_CREATOR, TerminalProgress,
     },
 };
+use rex_rune::notify_coord::{SeenSnapshot, Server};
 use rexrs::api::session;
 use rune::{El, Tx, el, row};
 use std::{borrow::Cow, collections::HashMap};
@@ -352,6 +353,67 @@ fn finished(before: ProgramState, now: ProgramState) -> bool {
 }
 
 impl Workspace {
+    fn notification_server(&self, host: usize) -> Server {
+        Server::new(&self.hosts[host].model, &self.settings.hosts[host].endpoint)
+    }
+
+    fn current_seen(&self) -> SeenSnapshot {
+        let mut seen = SeenSnapshot::default();
+        if !self.window_focused {
+            return seen;
+        }
+        let mut include = |slot| {
+            if let Some(cx) = self.slot_ctx(slot)
+                && (slot.is_none() || cx.model.connected)
+                && let (Some(session), Some(window)) = (cx.session, cx.window)
+                && let Some(id) = window.window_id.as_deref()
+            {
+                seen.add(
+                    &self.notification_server(cx.host),
+                    session,
+                    id,
+                    blocks(window),
+                );
+            }
+        };
+        if self.slots.in_workspace() {
+            for slot in &self.slots.leaves {
+                include(Some(slot.id));
+            }
+        } else if self.active < self.hosts.len() {
+            include(None);
+        }
+        seen
+    }
+
+    pub(super) fn sync_presence(&mut self) {
+        // During host removal the settings still have the old indices. The
+        // following update_visibility publishes the settled selection.
+        if self.hosts.len() != self.settings.hosts.len() {
+            return;
+        }
+        let seen = self.current_seen();
+        if seen != self.last_published_seen && self.notify_coord.publish(&seen) {
+            self.last_published_seen = seen;
+        }
+    }
+
+    pub(super) fn dismiss_shared_tab(&self, host: usize, session: &str, window: &str) {
+        let tab = self.hosts[host].model.views.get(session).and_then(|v| {
+            v.windows
+                .iter()
+                .find(|w| w.window_id.as_deref() == Some(window))
+        });
+        let mut seen = SeenSnapshot::default();
+        seen.add(
+            &self.notification_server(host),
+            session,
+            window,
+            tab.into_iter().flat_map(blocks),
+        );
+        self.notify_coord.dismiss(&seen);
+    }
+
     /// The tab this window shows, whether or not the window has focus.
     pub fn tab_in_front(&self, index: usize, session: &str, window: &str) -> bool {
         if self.slots.in_workspace() {
@@ -381,6 +443,7 @@ impl Workspace {
     /// Compare each tab of host `index` with its last state: latch unseen Done, clear what
     /// the user now sees, and notify about live changes in tabs they can't see.
     pub fn track_activity(&mut self, index: usize) {
+        self.sync_presence();
         self.track_activity_times_at(index, std::time::Instant::now());
         let id = self.hosts[index].id;
         let epoch = self.hosts[index].model.activity_epoch;
@@ -415,7 +478,12 @@ impl Workspace {
                 let shown = if done { ProgramState::Done } else { state };
                 let latch = news && !seen && shown == ProgramState::Done;
                 now.insert(key.clone(), (state, seen, latch));
-                if news && !seen {
+                if news && seen {
+                    self.notify_coord.record_locally_seen_occurrence(
+                        self.notification_server(index)
+                            .activity(session, &window_id, shown),
+                    );
+                } else if news {
                     notes.push((shown, session.clone(), window_id, activity));
                 }
             }
@@ -464,17 +532,26 @@ impl Workspace {
         if !wanted || self.tab_muted(index, &window) {
             return;
         }
-        let desktop = config.system_notifications;
+        let sound = super::sounds::Sound::for_state(state).filter(|_| config.play_sounds);
+        if !config.system_notifications && sound.is_none() {
+            return;
+        }
+        let claim = self.notify_coord.claim_activity(
+            self.notification_server(index)
+                .activity(&session, &window, state),
+            config.system_notifications,
+            sound.is_some(),
+        );
         // The same news, visibility, mute and event-kind decision feeds both channels, so
         // a sound is heard for exactly what a notification would be posted for. That
         // includes the usual way a program finishes: its status record is removed, which
         // leaves the tab with no record at all (and so nothing marked live).
-        if config.play_sounds
-            && let Some(sound) = super::sounds::Sound::for_state(state)
+        if claim.sound
+            && let Some(sound) = sound
         {
             self.sound_request(super::sounds::Request::Event(sound));
         }
-        if !desktop {
+        if !claim.desktop {
             return;
         }
         let word = match state {
@@ -502,6 +579,7 @@ impl Workspace {
                 window: Some(window),
             }),
             kind: Kind::Activity(state),
+            note_gen: claim.note_gen,
         });
     }
 
@@ -511,10 +589,13 @@ impl Workspace {
         index: usize,
         notices: Vec<rex_rune::connection::activity::DesktopNotice>,
     ) {
-        let config = &self.settings.notifications;
-        if !config.system_notifications || !config.program_messages {
+        if notices.is_empty() {
             return;
         }
+        self.sync_presence();
+        let enabled = self.settings.notifications.system_notifications
+            && self.settings.notifications.program_messages;
+        let server = self.notification_server(index);
         for notice in notices {
             let window = self.hosts[index]
                 .model
@@ -526,9 +607,19 @@ impl Workspace {
                         .find(|w| blocks(w).any(|b| b == notice.block))
                         .and_then(|w| w.window_id.clone())
                 });
-            if window.as_deref().is_some_and(|w| {
-                self.tab_seen(index, &notice.session, w) || self.tab_muted(index, w)
-            }) {
+            let event = server.program(&notice, window.as_deref());
+            if window
+                .as_deref()
+                .is_some_and(|w| self.tab_seen(index, &notice.session, w))
+            {
+                self.notify_coord.record_locally_seen_occurrence(event);
+                continue;
+            }
+            if !enabled || window.as_deref().is_some_and(|w| self.tab_muted(index, w)) {
+                continue;
+            }
+            let claim = self.notify_coord.claim_program(event);
+            if !claim.desktop {
                 continue;
             }
             let (tab, place) = self.describe_tab(index, &notice.session, window.as_deref());
@@ -552,6 +643,7 @@ impl Workspace {
                     window,
                 }),
                 kind: Kind::Program,
+                note_gen: claim.note_gen,
             });
         }
     }
@@ -609,6 +701,7 @@ impl Workspace {
             return;
         };
         if let Some(window) = target.window {
+            self.dismiss_shared_tab(index, &target.session, &window);
             self.select_window(index, target.session, window, tx);
         } else {
             self.select(index, target.session, tx);

@@ -116,7 +116,9 @@ client, launcher and icons, never the `rex` server.
   words. See [Activity](docs/configuration.md#activity).
 - **Notifications and sounds.** Desktop notifications on Linux/BSD and macOS,
   including program-sent OSC 9 and OSC 777. Optional default-off activity
-  sounds, per-kind switches, tab mute, service check and test.
+  sounds, per-kind switches, tab mute, service check and test. Windows sharing
+  a runtime directory coordinate alerts and keep tabs in the focused window
+  quiet, including tabs shown side by side in a workspace.
 - **Shortcuts.** Layered keymaps from defaults, `init.lua`, `shortcuts.json` and
   recording, with host-defined modes, the innermost active one named in a chip,
   and multi-key sequences. The shortcuts, modes and [custom

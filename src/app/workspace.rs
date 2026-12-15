@@ -256,6 +256,8 @@ pub struct Workspace {
     pub unseen_bells: HashSet<(HostId, String)>,
     pub activity_epochs: HashMap<HostId, u64>,
     pub notifier: Option<Notifier>,
+    pub notify_coord: rex_rune::notify_coord::Coordinator,
+    pub last_published_seen: rex_rune::notify_coord::SeenSnapshot,
     pub sounds: super::sounds::Sounds,
     pub sound_health: super::sounds::Health,
     /// Notifications headless tests would have sent.
@@ -525,6 +527,10 @@ impl Workspace {
             unseen_bells: HashSet::new(),
             activity_epochs: HashMap::new(),
             notifier: None,
+            // Only native app startup joins the runtime directory. Headless windows
+            // remain independent unless a test explicitly supplies a private one.
+            notify_coord: rex_rune::notify_coord::Coordinator::isolated(),
+            last_published_seen: Default::default(),
             sounds: Default::default(),
             sound_health: Default::default(),
             outbox: Vec::new(),
@@ -696,6 +702,7 @@ impl Workspace {
         self.shared_hosts.last_reconciled.remove(&id);
         self.shared_hosts.last_host_id.remove(&id);
         self.forget_host_prompts(id);
+        self.sync_presence();
     }
 
     /// Stop connecting to saved host `index` and drop it from the workspace. Its server, its
@@ -1277,6 +1284,7 @@ impl Workspace {
 
     pub fn window_focus(&mut self, focused: bool) {
         self.window_focused = focused;
+        self.sync_presence();
         self.bindings.sequence.clear();
         if focused {
             self.reload_shortcuts();
@@ -2084,6 +2092,7 @@ impl Workspace {
     /// on, so it ends here rather than at the next key: switching away and back must not bring
     /// back a mode nobody entered again.
     pub fn update_visibility(&mut self) {
+        self.sync_presence();
         self.cancel_rearrange();
         self.revalidate_key_modes();
         self.sync_merged();

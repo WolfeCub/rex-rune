@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Changed
+
+- Rune advances 152 commits from `ac6d2755` to `b6370e54` (PR_LINK). The macOS accessibility adapter no longer needs a pin of its own, since Rune now includes its fix ([#7138](https://github.com/anomalyco/rune/pull/7138)). On X11 a window's size limits stay right when it moves to a screen with another scale, and on Windows and macOS full-screen, maximized and DPI changes are handled more carefully ([#7349](https://github.com/anomalyco/rune/pull/7349)). On macOS and Windows, Rune's clipboard uses the system clipboard directly instead of through `arboard` ([#7263](https://github.com/anomalyco/rune/pull/7263)). Rex Rune's primary selection on Linux is unchanged.
+
 ## 0.21.0 - 2026-12-14
 
 Fedora, Enterprise Linux 10 and openSUSE users can now install and update Rex Rune from a signed RPM repository. Shortcuts, key modes and custom actions from this computer's Rex config work in sessions on other hosts. Terminal fonts gain weights and apply at once, and the cursor can blink. Rounded window corners and an Undo Close time limit are new settings, and Rex Rune negotiates Rex Server API 41.

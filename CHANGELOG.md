@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- The mock Rex servers in the app's tests stop and join their thread when the test drops them, so a test that fails before the host worker connects leaves no thread or open port behind. Test-only ([#404](https://github.com/shuv1337/rex-rune/issues/404)).
+
 ## 0.21.0 - 2026-12-14
 
 Fedora, Enterprise Linux 10 and openSUSE users can now install and update Rex Rune from a signed RPM repository. Shortcuts, key modes and custom actions from this computer's Rex config work in sessions on other hosts. Terminal fonts gain weights and apply at once, and the cursor can blink. Rounded window corners and an Undo Close time limit are new settings, and Rex Rune negotiates Rex Server API 41.

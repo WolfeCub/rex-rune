@@ -26,6 +26,12 @@ A test that writes files owns them, and nothing else's.
   in (`#[cfg(test)]`, `None` for a relaunch and for production).
 - `src/download/tests.rs`: `Temp` for the download core's tests, made the same way.
 - `src/app/downloads_tests.rs`: each test's downloads folder is a `Folder`, not a bare path.
+- `src/app/mock_rex_tests.rs`: `MockRex`, the thread and localhost port of a mock Rex server
+  that a real host worker connects to. Dropping it stops the server wherever it waits and joins
+  the thread (within 5 seconds, so a drop never hangs), so a test that fails before the worker
+  connects leaves no thread or open port behind (#404). The app's `HoldingRex` and home `Fake`
+  servers use it. The connection tests' servers run as tasks on the test's own runtime and end
+  with it.
 
 ## Running the suite privately
 
@@ -64,6 +70,8 @@ the folder is still their own exclusive one.
   removes its files while a sibling folder stays.
 - A name that is already on disk is refused, and what it holds stays.
 - A test that fails after making its folder still removes it.
+- A mock Rex server dropped before any client connects stops at once: its thread ends and its
+  port refuses connections.
 - A relaunched window leaves the first window's file alone, and the window that made the folder
   removes it when it drops.
 - Path-display checks require an exact fitting path, meaningful retained text at both ends of

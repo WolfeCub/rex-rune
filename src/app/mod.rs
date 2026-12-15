@@ -35,6 +35,7 @@ mod matching;
 mod navigation;
 mod notify;
 mod server_page;
+mod server_pairing;
 mod server_tailscale;
 mod sounds;
 pub use notify::notify_restart_failure;
@@ -235,6 +236,17 @@ pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
                 unreachable!()
             };
             Some(pair_device::dialog(s, d, viewport, cx.env().scale * scale))
+        }
+        Some(panel) if matches!(panel.kind, panel::PanelKind::PairingSheet(_)) => {
+            let panel::PanelKind::PairingSheet(d) = &panel.kind else {
+                unreachable!()
+            };
+            Some(server_pairing::dialog(
+                s,
+                d,
+                viewport,
+                cx.env().scale * scale,
+            ))
         }
         Some(panel) if matches!(panel.kind, panel::PanelKind::Prompt(_)) => {
             Some(prompts::dialog(s, viewport))

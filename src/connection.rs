@@ -28,6 +28,7 @@ pub mod downloads;
 pub mod focus_history;
 pub mod hosts;
 mod input;
+pub mod pairing;
 pub mod ports;
 mod prefetch;
 mod program_resume;
@@ -737,6 +738,10 @@ pub struct HostModel {
     pub tailscale_in_flight: bool,
     /// The last built-in Tailscale change's outcome on this connection, for Server settings.
     pub tailscale_result: Option<String>,
+    pub pairing_in_flight: bool,
+    pub pairing_result: Option<String>,
+    pub pairing_link: Option<pairing::PairingLink>,
+    pub pairing_symbol: Option<crate::qr::Symbol>,
     /// How long a Tailscale change waits for its reply, when a test shortens it.
     #[cfg(test)]
     pub tailscale_timeout: Option<Duration>,
@@ -1220,6 +1225,31 @@ pub enum HostCommand {
     Tailscale {
         epoch: u64,
         action: tailscale::TailscaleAction,
+    },
+    OpenPairing {
+        epoch: u64,
+    },
+    ClosePairing {
+        epoch: u64,
+    },
+    ConfirmPairing {
+        epoch: u64,
+        device_id: String,
+    },
+    RejectPairing {
+        epoch: u64,
+        device_id: String,
+    },
+    RemovePairedDevice {
+        epoch: u64,
+        device_id: String,
+    },
+    WatchPairing {
+        epoch: u64,
+        enabled: bool,
+    },
+    ForgetPairingLink {
+        epoch: u64,
     },
     PerformReply {
         epoch: u64,
@@ -3255,6 +3285,11 @@ async fn run_host(
                 // where the last one left things.
                 m.tailscale_in_flight = false;
                 m.tailscale_result = None;
+                if let Some(link) = &m.pairing_link { link.clear(); }
+                m.pairing_link = None;
+                m.pairing_symbol = None;
+                m.pairing_in_flight = false;
+                m.pairing_result = None;
                 m.views.clear();
                 m.background_views.clear();
                 m.attached.clear();
@@ -3290,6 +3325,7 @@ async fn run_host(
                 .map_or_else(tailscale::Writer::default, tailscale::Writer::with_timeout);
             #[cfg(not(test))]
             let mut tailscale_change = tailscale::Writer::default();
+            let mut pairing_change = pairing::Writer::default();
             let mut inputs = input::Queue::new(shared.model.lock().expect("host model").rtt.clone());
             let mut busy_since = Some(Instant::now());
             let bundle_tickets = control.welcome().api_revision >= BOOTSTRAP_DATA_TICKETS_MIN_API_REVISION;
@@ -3403,6 +3439,9 @@ async fn run_host(
                 let exclusive = state.actions.exclusive() || state.hold.exclusive();
                 if !exclusive && tailscale_change.reread_due() {
                     tailscale_change.reread(&mut control, &mut server_reads).await?;
+                }
+                if !exclusive {
+                    pairing_change.poll(&mut control, &mut server_reads, shared).await?;
                 }
                 if metadata_due && !exclusive && inputs.in_flight() == 0 {
                     declare_themes(&mut control, shared, &mut state, &workers, theme.as_ref(), &mut deferred_events).await?;
@@ -3690,6 +3729,9 @@ async fn run_host(
                     finished = tailscale_change.finished(), if tailscale_change.in_flight() => {
                         tailscale_change.settle(shared, finished);
                     }
+                    finished = pairing_change.finished(), if pairing_change.in_flight() => {
+                        pairing_change.settle(shared, finished);
+                    }
                     reply = hosts_reads.finished(), if !exclusive && hosts_reads.in_flight() => hosts::record(shared, reply),
                     _ = directory_reads.finished(shared), if !exclusive && directory_reads.in_flight() => {}
                     _ = session_close_checks.finished(shared), if session_close_checks.in_flight() => {}
@@ -3834,6 +3876,16 @@ async fn run_host(
                                 );
                                 metadata_due = true;
                             }
+                            continue;
+                        }
+                        if let HostCommand::ForgetPairingLink { epoch } = command {
+                            let live_epoch = shared.model.lock().expect("host model").connection_epoch;
+                            if epoch == live_epoch { pairing_change.forget(shared); }
+                            continue;
+                        }
+                        if let HostCommand::WatchPairing { epoch, enabled } = command {
+                            let live_epoch = shared.model.lock().expect("host model").connection_epoch;
+                            if epoch == live_epoch { pairing_change.watch(enabled); }
                             continue;
                         }
                         if exclusive || blocked_front || !inputs.admits(&command, shared) {
@@ -4043,6 +4095,31 @@ async fn run_host(
                         }
                         if let HostCommand::Tailscale { epoch, action } = command {
                             tailscale_change.start(&mut control, shared, epoch, action).await?;
+                            continue;
+                        }
+                        let pairing = match &command {
+                            HostCommand::OpenPairing { epoch } => Some((*epoch, pairing::Action::Open)),
+                            HostCommand::ClosePairing { epoch } => Some((*epoch, pairing::Action::Close)),
+                            HostCommand::ConfirmPairing { epoch, device_id } => Some((*epoch, pairing::Action::Confirm(device_id.clone()))),
+                            HostCommand::RejectPairing { epoch, device_id } => Some((*epoch, pairing::Action::Reject(device_id.clone()))),
+                            HostCommand::RemovePairedDevice { epoch, device_id } => Some((*epoch, pairing::Action::Remove(device_id.clone()))),
+                            HostCommand::WatchPairing { epoch, enabled } => {
+                                if *epoch == shared.model.lock().expect("host model").connection_epoch {
+                                    pairing_change.watch(*enabled);
+                                }
+                                continue;
+                            }
+                            HostCommand::ForgetPairingLink { epoch } => {
+                                let live_epoch = shared.model.lock().expect("host model").connection_epoch;
+                                if *epoch == live_epoch {
+                                    pairing_change.forget(shared);
+                                }
+                                continue;
+                            }
+                            _ => None,
+                        };
+                        if let Some((epoch, action)) = pairing {
+                            pairing_change.start(&mut control, &mut server_reads, shared, epoch, action, ssh.is_some() || configured.starts_with("unix://")).await?;
                             continue;
                         }
                         if let HostCommand::ResizeLayer {
@@ -4296,6 +4373,7 @@ async fn run_host(
         }.await;
         tunnel = None;
         tailscale::connection_lost(shared);
+        pairing::connection_lost(shared);
         if matches!(result, Ok(true)) {
             deferred_commands.clear();
             shared.update(|m| {
@@ -4455,6 +4533,15 @@ async fn run_host(
                     m.server_stop_result = m.notice.clone();
                 }),
                 HostCommand::Tailscale { .. } => tailscale::reject(shared, in_backoff),
+                HostCommand::OpenPairing { .. }
+                | HostCommand::ClosePairing { .. }
+                | HostCommand::ConfirmPairing { .. }
+                | HostCommand::RejectPairing { .. }
+                | HostCommand::RemovePairedDevice { .. } => shared.update(|m| {
+                    m.pairing_in_flight = false;
+                    m.pairing_result = Some("Pairing action not sent while disconnected.".into());
+                }),
+                HostCommand::WatchPairing { .. } | HostCommand::ForgetPairingLink { .. } => {},
                 HostCommand::ReloadConfig { .. } => {
                     shared.update(|m| m.config_reloads.push(ConfigReload::NotSent));
                 }
@@ -5665,6 +5752,13 @@ async fn handle_command(
         | HostCommand::StopServer { .. }
         | HostCommand::ReloadConfig { .. }
         | HostCommand::Tailscale { .. }
+        | HostCommand::OpenPairing { .. }
+        | HostCommand::ClosePairing { .. }
+        | HostCommand::ConfirmPairing { .. }
+        | HostCommand::RejectPairing { .. }
+        | HostCommand::RemovePairedDevice { .. }
+        | HostCommand::WatchPairing { .. }
+        | HostCommand::ForgetPairingLink { .. }
         | HostCommand::ResizeLayer { .. }
         | HostCommand::PrefetchViews(_)
         | HostCommand::FetchView { .. }

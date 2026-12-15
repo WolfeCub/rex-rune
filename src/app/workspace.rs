@@ -2079,6 +2079,7 @@ impl Workspace {
         self.observe_navigation();
         self.navigation.cancel();
         self.settings.hosts[host].collapsed = false;
+        self.leave_pairing_host(host);
         self.active = host;
         self.drag = None;
         self.layer_drag = None;
@@ -2689,6 +2690,7 @@ impl Workspace {
         }
         self.settings.hosts[host].collapsed = false;
         self.leave_for_server(tx);
+        self.leave_pairing_host(host);
         self.active = host;
         self.drag = None;
         self.layer_drag = None;
@@ -3245,6 +3247,7 @@ impl Workspace {
                     || matches!(
                         method,
                         "server.stop"
+                            | super::server_pairing::REMOVE
                             | super::server_tailscale::DISABLE
                             | super::server_tailscale::LOGOUT
                     ) && matches!(p.kind, PanelKind::Settings)
@@ -3310,6 +3313,7 @@ impl Workspace {
                     | PanelKind::StartSsh { .. }
                     | PanelKind::InstallSsh { .. }
                     | PanelKind::PairDevice(_)
+                    | PanelKind::PairingSheet(_)
                     | PanelKind::Prompt(_)
                     | PanelKind::Themes
                     | PanelKind::Fonts(_)
@@ -3409,6 +3413,9 @@ impl Workspace {
 
     pub(super) fn take_panel(&mut self) -> Option<Panel> {
         let panel = self.panel.take();
+        if let Some(PanelKind::PairingSheet(sheet)) = panel.as_ref().map(|p| &p.kind) {
+            self.forget_pairing_link(sheet.host, sheet.epoch);
+        }
         // Rune can no longer deliver DragEnd to a row once its popover unmounts.
         if matches!(panel.as_ref().map(|p| &p.kind), Some(PanelKind::Downloads)) {
             self.downloads.dragging = None;
@@ -3921,6 +3928,14 @@ impl Workspace {
                     self.cancel_panel(tx);
                     if let Some(target) = target {
                         self.confirm_stop_server(target);
+                    }
+                    return;
+                }
+                if method == super::server_pairing::REMOVE {
+                    let target = self.panel.as_ref().and_then(|p| p.pairing_remove.clone());
+                    self.cancel_panel(tx);
+                    if let Some(target) = target {
+                        self.confirm_remove_pairing(target);
                     }
                     return;
                 }

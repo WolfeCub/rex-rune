@@ -36,11 +36,16 @@ fn published_rs_generator_and_remainder() {
 
 #[test]
 fn published_capacities_and_boundaries() {
-    let data = [16, 28, 44, 64, 86, 108, 124, 154, 182, 216];
+    let data = [
+        16, 28, 44, 64, 86, 108, 124, 154, 182, 216, 254, 290, 334, 365, 415, 453, 507, 563, 627,
+        669,
+    ];
     let capacity = [14, 26, 42, 62, 84, 106, 122, 152, 180, 213];
     for (i, &(total, ecc, blocks)) in BLOCKS.iter().enumerate() {
         assert_eq!(total - ecc * blocks, data[i]);
-        assert_eq!(encode(&vec![b'x'; capacity[i]]).unwrap().size(), 21 + i * 4);
+        if i < capacity.len() {
+            assert_eq!(encode(&vec![b'x'; capacity[i]]).unwrap().size(), 21 + i * 4);
+        }
         if i < 9 {
             assert_eq!(
                 encode(&vec![b'x'; capacity[i] + 1]).unwrap().size(),
@@ -48,9 +53,24 @@ fn published_capacities_and_boundaries() {
             );
         }
     }
-    assert_eq!(encode(&[0; 214]), Err(TooLong));
+    assert_eq!(encode(&[0; 213]).unwrap().size(), 57);
+    assert_eq!(encode(&[0; 214]).unwrap().size(), 61);
+    assert_eq!(encode(&[0; 666]).unwrap().size(), 97);
+    assert_eq!(encode(&[0; 667]), Err(TooLong));
     assert_eq!(encode(&[0; 1000]), Err(TooLong));
     assert_eq!(encode(b"").unwrap().size(), 21);
+}
+
+#[test]
+fn long_pairing_link_fits_version_twenty() {
+    let link = format!(
+        "rex://pair?a={}&n=Studio&t={}",
+        "a".repeat(240),
+        "b".repeat(120)
+    );
+    assert!(link.len() > 213 && link.len() <= 666);
+    let symbol = encode(link.as_bytes()).unwrap();
+    assert!(symbol.size() > 57 && symbol.size() <= 97);
 }
 
 fn fixture(path: &std::path::Path) -> (Vec<u8>, Symbol) {

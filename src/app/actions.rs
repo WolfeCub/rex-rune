@@ -59,6 +59,7 @@ enum Handler {
     Ports,
     ProgramResume,
     PairDevice,
+    PairingOpen,
     StopServer,
     SelectSession,
     OpenUrl,
@@ -154,6 +155,7 @@ specs! {
     super::ports::ACTION => Ports,
     super::program_resume::ACTION => ProgramResume,
     super::pair_device::ACTION => PairDevice,
+    super::server_pairing::ACTION => PairingOpen,
     super::server_page::STOP => StopServer,
     SELECT_SESSION => SelectSession,
     "session.new" => NewSession,
@@ -353,8 +355,8 @@ impl Spec {
             Download => Remote::Never(
                 "Only the person at this computer can choose a file to download; nothing a host sends can start one.",
             ),
-            Palette | Settings | Search | SwitchSession | Activity | PairDevice | StopServer
-            | PaneActions | Shortcuts | Ports | ProgramResume => {
+            Palette | Settings | Search | SwitchSession | Activity | PairDevice | PairingOpen
+            | StopServer | PaneActions | Shortcuts | Ports | ProgramResume => {
                 Remote::Never("Only the person at this computer can open dialogs and popups.")
             }
             ZoomIn | ZoomOut | ZoomReset => Remote::Never(
@@ -421,6 +423,7 @@ impl Spec {
                 | Handler::InsertPath
                 | Handler::GoToDirectory
                 | Handler::PairDevice
+                | Handler::PairingOpen
                 | Handler::StopServer
                 | Handler::CloseSession
                 | Handler::MoveTabPrevious
@@ -541,6 +544,7 @@ impl Spec {
             Handler::Ports => "Show listening ports",
             Handler::ProgramResume => "Show program resume",
             Handler::PairDevice => "Pair device…",
+            Handler::PairingOpen => "Pair new device…",
             Handler::StopServer => "Stop server…",
             Handler::SelectSession => "Show session",
             Handler::OpenUrl => "Open URL",
@@ -620,6 +624,7 @@ impl Spec {
             Handler::Palette
             | Handler::Settings
             | Handler::PairDevice
+            | Handler::PairingOpen
             | Handler::StopServer
             | Handler::Sidebar
             | Handler::FullScreen
@@ -967,6 +972,7 @@ pub fn run(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) -> bool {
         Handler::Ports => s.show_ports(s.focused_block()),
         Handler::ProgramResume => s.show_program_resume(None),
         Handler::PairDevice => s.pair_device(),
+        Handler::PairingOpen => s.open_server_pairing(),
         Handler::StopServer => s.stop_server(),
         Handler::SelectSession => {
             let visit = s.session_visit(s.active, args);

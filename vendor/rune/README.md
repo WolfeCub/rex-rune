@@ -98,8 +98,10 @@ registry patch: Cargo would record it as `[[patch.unused]]`, and an offline
 build from a vendored tree (Nix's `importCargoLock`, `cargo vendor`) then fails
 because the vendored source has no `sctk-adwaita` to resolve the patch against.
 Turning `wayland-csd-frame` on means adding that patch back.
-The crate always depends on `procwatch`, `rune-paint` and `rune-preview`,
-none of which needs a system library. Since
+The crate always depends on `procwatch` and `rune-paint`. `rune-preview` is
+optional since [#7101](https://github.com/anomalyco/rune/pull/7101); Rex gets
+it through `tooling`, which turns on `devtools`. None of the three needs a
+system library. Since
 [#5377](https://github.com/anomalyco/rune/pull/5377) render code and the
 canonical shaders live in `rune-render`. Since
 [#6989](https://github.com/anomalyco/rune/pull/6989), `rune-paint` reads
@@ -108,10 +110,13 @@ all six WGSL files from its own `shaders/` and checks them against
 shader copy in `nix/package.nix`.
 Since `9917f7d5` the crate also depends on two crates split out of it:
 `rune-transfer` ([#4969](https://github.com/anomalyco/rune/pull/4969)), which
-now holds the clipboard and drag-out transport and with it `arboard` and
-`wl-clipboard-rs` (Rune's `x11` feature turns on `rune-transfer/x11`, which
-brings `arboard` and the clipboard's `x11rb`, still loading `libxcb` at run
-time), and `rune-present` ([#5039](https://github.com/anomalyco/rune/pull/5039)),
+now holds the clipboard and drag-out transport (Rune's `x11` feature turns on
+`rune-transfer/x11`, which brings `arboard` and the clipboard's `x11rb`, still
+loading `libxcb` at run time). Since [#7237](https://github.com/anomalyco/rune/pull/7237)
+Rune itself no longer depends on `wl-clipboard-rs`; it stays in Rex's graph
+only through Rex's own `arboard` dependency and its `wayland-data-control`
+feature (the primary selection, `src/app/platform/selection.rs`). The crate
+also depends on `rune-present` ([#5039](https://github.com/anomalyco/rune/pull/5039)),
 the presentation engine and frame pacing state machines, with no GPU or window
 code. `rune-present` has no build script, and `rune-transfer`'s build script
 only emits `x11` / `wayland_only` cfg flags (no asset staging); neither needs a

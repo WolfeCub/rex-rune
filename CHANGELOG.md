@@ -4,7 +4,7 @@
 
 ### Fixed
 
-- The mock Rex servers in the app's tests stop and join their thread when the test drops them, so a test that fails before the host worker connects leaves no thread or open port behind. Test-only ([#404](https://github.com/shuv1337/rex-rune/issues/404)).
+- The mock Rex servers in the app's tests stop and join their thread when the test drops them, so a test that fails before the host worker connects leaves no thread or open port behind. Test-only ([#404](https://github.com/shuv1337/rex-rune/issues/404), [#407](https://github.com/shuv1337/rex-rune/pull/407)).
 
 ## 0.21.0 - 2026-12-14
 

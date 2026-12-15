@@ -4,7 +4,7 @@
 
 ### Changed
 
-- Rune advances 152 commits from `ac6d2755` to `b6370e54` (PR_LINK). The macOS accessibility adapter no longer needs a pin of its own, since Rune now includes its fix ([#7138](https://github.com/anomalyco/rune/pull/7138)). On X11 a window's size limits stay right when it moves to a screen with another scale, and on Windows and macOS full-screen, maximized and DPI changes are handled more carefully ([#7349](https://github.com/anomalyco/rune/pull/7349)). On macOS and Windows, Rune's clipboard uses the system clipboard directly instead of through `arboard` ([#7263](https://github.com/anomalyco/rune/pull/7263)). Rex Rune's primary selection on Linux is unchanged.
+- Rune advances 152 commits from `ac6d2755` to `b6370e54` ([#409](https://github.com/shuv1337/rex-rune/pull/409)). The macOS accessibility adapter no longer needs a pin of its own, since Rune now includes its fix ([#7138](https://github.com/anomalyco/rune/pull/7138)). On X11 a window's size limits stay right when it moves to a screen with another scale, and on Windows and macOS full-screen, maximized and DPI changes are handled more carefully ([#7349](https://github.com/anomalyco/rune/pull/7349)). On macOS and Windows, Rune's clipboard uses the system clipboard directly instead of through `arboard` ([#7263](https://github.com/anomalyco/rune/pull/7263)). Rex Rune's primary selection on Linux is unchanged.
 
 ### Fixed
 

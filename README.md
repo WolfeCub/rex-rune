@@ -85,7 +85,11 @@ client, launcher and icons, never the `rex` server.
 - **Listening ports.** **Show listening ports…** in Commands lists TCP listeners
   in this session (API 15+); the pane menu puts that pane first. Enter copies the
   bind address. Ctrl+Enter (Cmd+Enter on macOS) opens supported ports on Unix-socket
-  hosts or copies an `ssh -L` command for SSH hosts.
+  hosts or copies an `ssh -L` command for SSH hosts. On SSH hosts, choose
+  **Forward** or press Ctrl+Shift+Enter (Cmd+Shift+Enter on macOS) for a
+  `127.0.0.1` or `0.0.0.0` listener. Once the local address appears, Ctrl+Enter
+  opens it in your browser. **Stop** ends the forward. If the listener disappears
+  or Rex disconnects, look under **Managed forwards** on that host.
   [Scope and limits](docs/parity-2026-11/listening-ports.md#slice-2-ui).
 - **Program resume.** **Show program resume…** in Commands lists resume
   records by pane (API 24+), including the detected source on API 27;

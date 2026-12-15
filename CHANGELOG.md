@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Changed
+
+- Rune advances 152 commits from `ac6d2755` to `b6370e54` ([#409](https://github.com/shuv1337/rex-rune/pull/409)). The macOS accessibility adapter no longer needs a pin of its own, since Rune now includes its fix ([#7138](https://github.com/anomalyco/rune/pull/7138)). On X11 a window's size limits stay right when it moves to a screen with another scale, and on Windows and macOS full-screen, maximized and DPI changes are handled more carefully ([#7349](https://github.com/anomalyco/rune/pull/7349)). On macOS and Windows, Rune's clipboard uses the system clipboard directly instead of through `arboard` ([#7263](https://github.com/anomalyco/rune/pull/7263)). Rex Rune's primary selection on Linux is unchanged.
+
 ### Fixed
 
 - Rex Rune connects to SSH hosts whose login shell makes `cat` an alias or function, such as fish with `alias cat=bat`. The command that holds the forward open now runs the host's own `cat` through `sh`, so an alias or function cannot hold back its reply. Before, the forward never confirmed and the connection kept retrying. Thanks to [@daniel-brandenburg](https://github.com/daniel-brandenburg) for the report ([#402](https://github.com/shuv1337/rex-rune/issues/402), [#406](https://github.com/shuv1337/rex-rune/pull/406)).

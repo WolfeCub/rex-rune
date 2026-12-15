@@ -148,7 +148,7 @@ pub struct Options {
     #[arg(long, value_parser = parse_font_size)]
     pub font_size: Option<f32>,
     /// Override the saved background opacity for this launch (0.0–1.0; Linux).
-    #[arg(long, value_parser = parse_background_opacity)]
+    #[arg(long, value_parser = parse_background_opacity, allow_negative_numbers = true)]
     pub background_opacity: Option<f32>,
     /// Use a separate workspace preferences file.
     #[arg(long)]

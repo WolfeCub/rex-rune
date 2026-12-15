@@ -1610,14 +1610,16 @@ impl Workspace {
         }
     }
 
-    /// Steps Background opacity by 5% (`step` -1 or 1) to the next multiple of 5, or back to
-    /// 100% (`step` 0), saves it and ends this launch's `--background-opacity`.
+    /// Steps Background opacity (`step` -1 or 1) to the next multiple of 5% below or above
+    /// the value asked for, unrounded, or back to 100% (`step` 0), saves it and ends this
+    /// launch's `--background-opacity`.
     pub fn change_background_opacity(&mut self, step: i32, tx: &mut Tx) {
-        let current = self.background_opacity_percent();
+        // In steps of 5%, with a little slack so a saved 0.85 counts as exactly 85%.
+        let steps = self.background_opacity_setting() * 20.;
         let percent = match step.signum() {
             0 => 100,
-            1 => (current / 5 + 1) * 5,
-            _ => (current + 4) / 5 * 5 - 5,
+            1 => ((steps + 1e-3).floor() as i32 + 1) * 5,
+            _ => ((steps - 1e-3).ceil() as i32 - 1) * 5,
         }
         .clamp(0, 100);
         self.launch_background_opacity = None;
@@ -1974,6 +1976,7 @@ impl Workspace {
             .with_transparent_cell_bg(
                 self.background_opacity() < 1.0 && self.settings.interface.background_opacity_cells,
             )
+            .with_translucent_window(self.background_opacity() < 1.0)
     }
 
     /// Declare the theme the user chose, `choice`, from now on, on every host, and remember

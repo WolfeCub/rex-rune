@@ -62,6 +62,21 @@ fn assert_premul_rgb_near(actual: [u8; 4], srgb_hex: u32, alpha: f32, tol: u8, l
     }
 }
 
+/// Where a translucent window cannot be drawn (`platform::chrome::TRANSLUCENT_WINDOW`), checks
+/// that every pixel of `rt` is opaque and says so, so the test stops there.
+fn opaque_where_unoffered(rt: &Runtime<Workspace>) -> bool {
+    if crate::app::platform::chrome::TRANSLUCENT_WINDOW {
+        return false;
+    }
+    assert_eq!(rt.state.background_opacity(), 1.);
+    let (bgra, _, _) = render_cpu(rt);
+    assert!(
+        bgra.as_chunks::<4>().0.iter().all(|px| px[3] == 255),
+        "drawn opaque where background opacity is not offered"
+    );
+    true
+}
+
 fn press_key_target(rt: &mut Runtime<Workspace>, key: &str) {
     rt.click(key);
     settle(rt);
@@ -150,13 +165,28 @@ fn settings_rows_step_by_five_reset_search_save_locally_and_fit_the_smallest_win
     press_key_target(&mut rt, "background-opacity-larger");
     assert!((rt.state.background_opacity() - 0.95).abs() < 1e-5);
 
-    // A value between steps (set in the file) steps to the next multiple of 5 either way.
-    rt.update(|s, _| s.settings.interface.background_opacity = 0.87);
-    rt.update(|s, tx| s.change_background_opacity(-1, tx));
-    assert_eq!(rt.state.background_opacity_percent(), 85);
-    rt.update(|s, _| s.settings.interface.background_opacity = 0.87);
-    rt.update(|s, tx| s.change_background_opacity(1, tx));
-    assert_eq!(rt.state.background_opacity_percent(), 90);
+    // A value between steps (set in the file) steps from where it is, unrounded, to the
+    // next multiple of 5 that way.
+    for (saved, down, up) in [
+        (0.87, 85, 90),
+        (0.849, 80, 85),
+        (0.851, 85, 90),
+        (0.85, 80, 90),
+    ] {
+        rt.update(|s, _| s.settings.interface.background_opacity = saved);
+        rt.update(|s, tx| s.change_background_opacity(-1, tx));
+        assert_eq!(rt.state.background_opacity_percent(), down, "{saved} down");
+        rt.update(|s, _| s.settings.interface.background_opacity = saved);
+        rt.update(|s, tx| s.change_background_opacity(1, tx));
+        assert_eq!(rt.state.background_opacity_percent(), up, "{saved} up");
+    }
+    // 99.9% reads as 100% but is not opaque: Reset and the coloured-cells row are offered.
+    rt.update(|s, _| s.settings.interface.background_opacity = 0.999);
+    settle(&mut rt);
+    assert_eq!(rt.state.background_opacity_percent(), 100);
+    assert!(has(&rt, "background-opacity-cells"));
+    press_key_target(&mut rt, "background-opacity-reset");
+    assert_eq!(rt.state.background_opacity_setting(), 1.);
 
     // Stops at 0% and 100%.
     for _ in 0..30 {
@@ -323,7 +353,7 @@ fn cli_override_preserves_saved_opacity_until_edited_in_settings() {
     let loaded = Settings::load(&path).unwrap();
     let handle = rune::App::new(AppSpec::new("Rex", (1024., 700.), placeholder, view)).handle();
     let ws = Workspace::new(options, loaded, path.clone(), handle, None);
-    assert!((ws.background_opacity() - 0.5).abs() < 1e-6);
+    assert!((ws.background_opacity_setting() - 0.5).abs() < 1e-6);
 
     let mut rt = runtime(ws);
     // Saving an unrelated setting must not overwrite the saved 0.75 with the launch override.
@@ -337,13 +367,13 @@ fn cli_override_preserves_saved_opacity_until_edited_in_settings() {
         "unrelated save preserved saved 0.75"
     );
     assert!(
-        (rt.state.background_opacity() - 0.5).abs() < 1e-5,
+        (rt.state.background_opacity_setting() - 0.5).abs() < 1e-5,
         "active launch keeps 0.5"
     );
 
     // Explicitly editing in Settings replaces the launch override and persists the new value.
     rt.update(|s, tx| s.change_background_opacity(-1, tx));
-    assert!((rt.state.background_opacity() - 0.45).abs() < 1e-5);
+    assert!((rt.state.background_opacity_setting() - 0.45).abs() < 1e-5);
     let on_disk = Settings::load(&path).unwrap();
     assert!(
         (on_disk.interface.background_opacity - 0.45).abs() < 1e-5,
@@ -355,9 +385,22 @@ fn cli_override_preserves_saved_opacity_until_edited_in_settings() {
 fn transparent_window_renders_exact_alpha_without_double_blending() {
     let (mut ws, _host) = tabbed_workspace("single");
     let (sender, _sent) = flume::unbounded();
+    // The colour the server's default background has, for cells that set it themselves.
+    framed_terminal(&mut ws, "block:a", &sender, b"");
+    let frame_bg = ws.terminals[&ws.term_key("block:a")]
+        .frame
+        .as_ref()
+        .unwrap()
+        .bg;
+    let (r, g, b) = (frame_bg >> 16, (frame_bg >> 8) & 0xff, frame_bg & 0xff);
     // Row 0: cols 0..6 explicit red bg (200,40,40), cols 6..12 inverse video, cols 12.. default bg.
-    let output = b"\x1b[48;2;200;40;40m      \x1b[0;7m      \x1b[0m";
-    framed_terminal(&mut ws, "block:a", &sender, output);
+    // Row 1: cols 0..6 default, cols 6..12 an explicit background in the default's colour,
+    // cols 12..18 inverse video whose block is the default's colour.
+    let output = format!(
+        "\x1b[48;2;200;40;40m      \x1b[0;7m      \x1b[0m\r\n      \
+         \x1b[48;2;{r};{g};{b}m      \x1b[0m\x1b[38;2;{r};{g};{b};7m      \x1b[0m"
+    );
+    framed_terminal(&mut ws, "block:a", &sender, output.as_bytes());
     ws.settings.interface.background_opacity = 0.5;
     ws.settings.interface.background_opacity_cells = false;
     ws.settings.pane_header = rex_rune::settings::PaneHeader::Hidden;
@@ -372,6 +415,9 @@ fn transparent_window_renders_exact_alpha_without_double_blending() {
         }
     });
     settle(&mut rt);
+    if opaque_where_unoffered(&rt) {
+        return;
+    }
 
     let ground = palette().ground; // Midnight #001528
     let (bgra, w, _h) = render_cpu(&rt);
@@ -400,6 +446,44 @@ fn transparent_window_renders_exact_alpha_without_double_blending() {
         "explicit cell bg opaque when background_opacity_cells is false",
     );
 
+    // 3b. What a cell is drawn with follows what set its background, not its colour: a
+    // program's background and inverse video in the default's colour stay opaque.
+    let row1_y = (gy + ch * 1.5) as u32;
+    let cell = |bgra: &[u8], col: f32| premul_rgba(bgra, w, (gx + cw * col) as u32, row1_y);
+    assert_alpha_near(cell(&bgra, 2.5), 128, 4, "default cell at 50%");
+    assert_alpha_near(
+        cell(&bgra, 8.5),
+        255,
+        2,
+        "explicit default-coloured cell opaque",
+    );
+    assert_alpha_near(
+        cell(&bgra, 14.5),
+        255,
+        2,
+        "inverse default-coloured block opaque",
+    );
+
+    // 3c. The tab track and the active tab's pill are as translucent as the window inside
+    // their borders.
+    let [kx, ky, _, kh] = rect(&rt, "tab-track");
+    let track_px = premul_rgba(&bgra, w, (kx + 1.) as u32, (ky + kh / 2.) as u32);
+    assert_alpha_near(track_px, 128, 4, "tab track at 50%");
+    let pill = rect(&rt, "tab:single");
+    let pill_px = premul_rgba(
+        &bgra,
+        w,
+        (pill[0] + 4.) as u32,
+        (pill[1] + pill[3] / 2.) as u32,
+    );
+    assert_premul_rgb_near(
+        pill_px,
+        palette().surface_active_tab,
+        0.5,
+        4,
+        "active pill at 50%",
+    );
+
     // 4. Enable background_opacity_cells = true: explicit red cell becomes 50% translucent (NOT double-blended!),
     // while inverse video cell stays opaque (255).
     rt.update(|s, tx| {
@@ -415,6 +499,18 @@ fn transparent_window_renders_exact_alpha_without_double_blending() {
         0.5,
         4,
         "explicit cell bg translucent at exact 50% when background_opacity_cells is true",
+    );
+    assert_alpha_near(
+        cell(&bgra, 8.5),
+        128,
+        4,
+        "explicit default-coloured cell takes it",
+    );
+    assert_alpha_near(
+        cell(&bgra, 14.5),
+        255,
+        2,
+        "inverse default-coloured block opaque",
     );
     let inv_px = premul_rgba(&bgra, w, inv_x, row0_y);
     assert_alpha_near(
@@ -471,6 +567,21 @@ fn transparent_window_renders_exact_alpha_without_double_blending() {
     );
     let _ = sw;
 
+    // 6b. A theme with an opaque raised chip colour draws its chips as glass instead.
+    rt.update(|s, tx| {
+        s.set_chrome(ChromeTheme::from_id("s2-dark"), tx);
+        tx.instant();
+    });
+    settle(&mut rt);
+    assert!(palette().surface_raised.is_some());
+    let (bgra, w, _h) = render_cpu(&rt);
+    let [ix, iy, _, ih] = rect(&rt, "identity");
+    let chip_px = premul_rgba(&bgra, w, (ix + 3.) as u32, (iy + ih / 2.) as u32);
+    assert!(
+        chip_px[3] < 160,
+        "raised chip lets the backdrop through: {chip_px:?}"
+    );
+
     // 7. Resetting to 100% opaque renders full alpha 255 everywhere.
     rt.update(|s, tx| s.change_background_opacity(0, tx));
     rt.set_transparent(false);
@@ -511,6 +622,9 @@ fn floating_layer_stays_opaque_over_translucent_tiled_pane() {
         }
     });
     settle(&mut rt);
+    if opaque_where_unoffered(&rt) {
+        return;
+    }
 
     let (bgra, w, _h) = render_cpu(&rt);
     // Tiled pane corner outside the floating layer is 50% translucent.
@@ -527,6 +641,70 @@ fn floating_layer_stays_opaque_over_translucent_tiled_pane() {
         2,
         "floating layer stays opaque over tiled pane",
     );
+}
+
+#[test]
+fn the_find_apron_hides_cells_and_keeps_the_panes_opacity() {
+    let (mut ws, _host) = tabbed_workspace("split");
+    let (sender, _sent) = flume::unbounded();
+    let row = format!("\x1b[48;2;200;40;40m{}\x1b[0m", "X".repeat(40));
+    framed_terminal(&mut ws, "block:b", &sender, row.as_bytes());
+    framed_terminal(&mut ws, "block:c", &sender, b"$ ");
+    ws.settings.interface.background_opacity = 0.5;
+    let mut rt = Runtime::new(ws, view, (960., 600.), rune::Env::new(true, 1.0));
+    rt.set_transparent(true);
+    rt.update(|s, _| s.open_search());
+    settle(&mut rt);
+    if opaque_where_unoffered(&rt) {
+        return;
+    }
+    let body = rt.state.terminals[&rt.state.term_key("block:b")].body(&rt.state.term_colors());
+    let apron = rt
+        .elements()
+        .into_iter()
+        .find(|e| {
+            !e.exiting
+                && e.key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("find-apron:block:b"))
+        })
+        .expect("the apron")
+        .rect;
+    let (bgra, w, _h) = render_cpu(&rt);
+    // Left of the bar, over red cells and their glyphs: the pane's background at 50%, with
+    // a little of the bar's shadow on it.
+    let px = premul_rgba(
+        &bgra,
+        w,
+        (apron[0] + 1.) as u32,
+        (apron[1] + apron[3] / 2.) as u32,
+    );
+    assert!(
+        (124..=150).contains(&px[3]),
+        "apron at the pane's opacity: {px:?}"
+    );
+    let half = |c: u32| ((c & 0xff) as f32 * 0.5).round() as u8;
+    assert!(px[0] <= half(body >> 16) + 2, "no red cell shows: {px:?}");
+}
+
+#[test]
+fn a_slot_header_is_as_translucent_as_its_slot() {
+    let (mut ws, _hosts) = super::slots_tests::two_hosts(true, (960., 600.));
+    ws.settings.interface.background_opacity = 0.5;
+    let mut rt = runtime_at(ws, (960., 600.));
+    rt.set_transparent(true);
+    rt.update(|s, tx| s.split_workspace(rex_rune::slots::SplitAxis::Horizontal, tx));
+    settle(&mut rt);
+    if opaque_where_unoffered(&rt) {
+        return;
+    }
+    let (bgra, w, _h) = render_cpu(&rt);
+    for slot in 0..2 {
+        let [x, y, hw, hh] = rect(&rt, &format!("slot-header:{slot}"));
+        // The header's own background, between its picker and its tabs' row end.
+        let px = premul_rgba(&bgra, w, (x + hw - 2.) as u32, (y + hh / 2.) as u32);
+        assert_alpha_near(px, 128, 4, &format!("slot {slot} header at 50%"));
+    }
 }
 
 /// Premultiplied RGBA `pixels` over a checkerboard of two known colours, as a compositor would
@@ -566,7 +744,7 @@ fn background_opacity_draw() {
     let fonts = crate::app::fonts::load("IBM Plex Mono", &[]);
     let _families = rune::text::with_families("Inter", "IBM Plex Mono");
     let window = |size: (f32, f32)| {
-        let (mut ws, _host) = tabbed_workspace("split");
+        let (mut ws, host) = tabbed_workspace("split");
         let (sender, _sent) = flume::unbounded();
         framed_terminal(
             &mut ws,
@@ -590,9 +768,10 @@ fn background_opacity_draw() {
         );
         rt.set_transparent(true);
         settle(&mut rt);
-        rt
+        // The host's channel stays open while the window is drawn.
+        (rt, host)
     };
-    let mut rt = window((960., 640.));
+    let (mut rt, _host) = window((960., 640.));
     rt.update(|s, _| s.sidebar.set_open(true));
     for (name, opacity, cells) in [
         ("opacity-100", 1., false),
@@ -622,11 +801,49 @@ fn background_opacity_draw() {
             assert_eq!(alpha, 255, "{name}: opaque");
         }
     }
+    let mut shoot = |rt: &mut Runtime<Workspace>, name: &str| {
+        let pixels = camera.snap(rt, name);
+        let shown = over_backdrop(&pixels, 960);
+        rune::render::write_png(
+            &dir.join(format!("{name}-over-backdrop.png")),
+            960,
+            640,
+            &shown,
+        )
+        .unwrap();
+    };
+    // Find open over the coloured row, at 50%.
+    rt.update(|s, _| s.open_search());
+    settle(&mut rt);
+    shoot(&mut rt, "opacity-50-find");
+    // A theme with an opaque raised chip colour, at 50%.
+    let (mut rt, _host) = window((960., 640.));
+    rt.update(|s, tx| {
+        s.settings.interface.background_opacity = 0.5;
+        s.set_chrome(rex_rune::settings::ChromeTheme::from_id("s2-dark"), tx);
+    });
+    settle(&mut rt);
+    assert!(palette().surface_raised.is_some());
+    shoot(&mut rt, "opacity-50-s2-dark");
+    // Two workspace slots, each with its header, at 50%.
+    let (mut ws, _hosts) = super::slots_tests::two_hosts(true, (960., 640.));
+    ws.settings.interface.background_opacity = 0.5;
+    let mut slots = Runtime::with_text(
+        ws,
+        view,
+        (960., 640.),
+        rune::Env::new(true, 1.),
+        rune::text::TextSystem::new(fonts.files, fonts.families),
+    );
+    slots.set_transparent(true);
+    slots.update(|s, tx| s.split_workspace(rex_rune::slots::SplitAxis::Horizontal, tx));
+    settle(&mut slots);
+    shoot(&mut slots, "opacity-50-slots");
     for (name, size) in [
         ("settings-1024", (1024., 700.)),
         ("settings-640", (640., 480.)),
     ] {
-        let mut rt = window(size);
+        let (mut rt, _host) = window(size);
         rt.update(|s, tx| {
             s.settings.interface.background_opacity = 0.85;
             s.perform(Intent::Settings, tx);

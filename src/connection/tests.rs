@@ -113,6 +113,13 @@ fn background_opacity_flag_clamps_to_its_range_and_refuses_non_numbers() {
         let opacity = options.background_opacity.unwrap();
         assert!((opacity - expected).abs() < 1e-6, "{arg}");
     }
+    for args in [
+        &["rex-rune", "--background-opacity", "-0.2"][..],
+        &["rex-rune", "--background-opacity=-0.2"][..],
+    ] {
+        let options = Options::try_parse_from(args).unwrap();
+        assert_eq!(options.background_opacity, Some(0.0), "{args:?}");
+    }
     for invalid in ["NaN", "inf", "-inf", "opaque", ""] {
         assert!(
             Options::try_parse_from(["rex-rune", "--background-opacity", invalid]).is_err(),

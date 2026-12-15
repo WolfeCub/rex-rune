@@ -160,6 +160,7 @@ fn appearance(s: &Workspace, percent: i32) -> El {
         const OPACITY: &str = "Background opacity";
         const CELLS: &str = "Background opacity for coloured cells";
         let percent = s.background_opacity_percent();
+        let opaque = s.background_opacity_setting() >= 1.;
         rows.push(setting(
             OPACITY,
             "The window and terminal background. Opaque on X11 without a compositor.",
@@ -172,7 +173,7 @@ fn appearance(s: &Workspace, percent: i32) -> El {
                     |s, tx| s.change_background_opacity(-1, tx),
                     |s, tx| s.change_background_opacity(1, tx),
                 ))
-                .child(if percent == 100 {
+                .child(if opaque {
                     unavailable("background-opacity-reset", "Reset", "Already at 100%")
                 } else {
                     button(
@@ -184,7 +185,7 @@ fn appearance(s: &Workspace, percent: i32) -> El {
                 }),
         ));
         const CELLS_HELP: &str = "Cells a program colours take it too; inverse video stays opaque.";
-        if percent < 100 {
+        if !opaque {
             rows.push(setting(
                 CELLS,
                 CELLS_HELP,

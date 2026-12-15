@@ -1075,7 +1075,17 @@ fn pane_card(
                         ]);
                     }
                     content
-                        .child(find::apron(block, t, pane, fill))
+                        .child(find::apron(
+                            block,
+                            t,
+                            pane,
+                            fill,
+                            if translucent {
+                                s.background_opacity()
+                            } else {
+                                1.
+                            },
+                        ))
                         .child(find::bar(s, block, &key, edit, t, pane))
                 }
                 None => content,
@@ -1918,8 +1928,14 @@ fn slot_header(s: &Workspace, cx: SlotCtx<'_>, height: f32, clear: f32, m: &Metr
         } else {
             3.
         })
-        .center_y()
-        .fill(rgb(surface))
+        .center_y();
+    // Under a translucent window the header keeps the window's opacity, as its slot does.
+    let header = if s.background_opacity() < 1. {
+        header.child(see_through(surface, 0., 0.))
+    } else {
+        header.fill(rgb(surface))
+    };
+    let header = header
         .on_hover_change(move |s: &mut Workspace, inside, _| {
             if inside {
                 s.slots.hovered_header = Some(id);

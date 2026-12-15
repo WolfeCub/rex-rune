@@ -137,6 +137,7 @@ fn resize_band(e: ResizeEdge) -> El {
 
 pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
     set_palette(s.chrome.palette.clone());
+    theme::set_see_through(s.background_opacity() < 1.);
     let scale = s.ui_scale();
     let viewport = s.viewport.map(|v| v / scale);
     let maximized = cx.is_maximized();

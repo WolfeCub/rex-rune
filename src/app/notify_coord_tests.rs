@@ -99,14 +99,21 @@ fn a_quiet_viewer_suppresses_an_unknown_tab_and_late_reports() {
 }
 
 #[test]
-fn a_disconnected_focused_window_does_not_silence_a_connected_peer() {
-    let (_dir, [mut a, mut b]) = pair();
-    a.window_focus(true);
-    a.hosts[0].model.connected = false;
-    a.track_activity(0);
-    set_activity(&mut b, "block:a", &[("", record(Error, true))]);
-    b.deliver_program_notices(0, vec![notice()]);
-    assert_eq!(b.notification_outbox.sent.len(), 2);
+fn a_disconnected_window_draining_reports_cannot_silence_or_beat_a_connected_peer() {
+    for focused in [true, false] {
+        let (_dir, [mut a, mut b]) = pair();
+        a.window_focus(focused);
+        a.hosts[0].model.connected = false;
+        for ws in [&mut a, &mut b] {
+            set_activity(ws, "block:a", &[("", record(Error, true))]);
+            ws.deliver_program_notices(0, vec![notice()]);
+            ws.sounds.fake.advance(Duration::from_millis(100));
+        }
+        assert!(a.notification_outbox.sent.is_empty());
+        assert!(a.sounds.fake.player.lookups.is_empty());
+        assert_eq!(b.notification_outbox.sent.len(), 2);
+        assert_eq!(b.sounds.fake.player.lookups, [Sound::Error]);
+    }
 }
 
 #[test]

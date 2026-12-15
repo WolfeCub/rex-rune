@@ -502,7 +502,9 @@ impl Workspace {
         for target in seen_tabs {
             self.close_tab_notification(target);
         }
-        if notes.is_empty() {
+        // A disconnect can leave reports queued. Keep the local tab state above,
+        // but let a connected window decide whether to alert.
+        if notes.is_empty() || !self.hosts[index].model.connected {
             return;
         }
         let server = self.notification_server(index);
@@ -596,6 +598,9 @@ impl Workspace {
             return;
         }
         self.sync_presence();
+        if !self.hosts[index].model.connected {
+            return;
+        }
         let enabled = self.settings.notifications.system_notifications
             && self.settings.notifications.program_messages;
         let server = self.notification_server(index);

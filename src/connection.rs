@@ -26,6 +26,7 @@ pub mod clipboard;
 pub mod directory;
 pub mod downloads;
 pub mod focus_history;
+mod forwards;
 pub mod hosts;
 mod input;
 pub mod pairing;
@@ -160,6 +161,18 @@ pub struct Options {
     /// Check signed release metadata for updates and exit (0 = up to date, 10 = update available, 1 = error).
     #[arg(long)]
     pub check_update: bool,
+    /// Open a `rex://session` link: a session, or one of its tabs, on a saved host. A Rex
+    /// Rune window already open on this display takes it instead of a new one (Linux).
+    #[arg(
+        value_name = "URL",
+        conflicts_with_all = [
+            "endpoint", "session", "block", "new", "exec", "dir", "title", "hold", "check_update"
+        ]
+    )]
+    pub link: Option<String>,
+    /// The link, read (`Options::try_from_arguments`).
+    #[arg(skip)]
+    pub session_link: Option<crate::session_link::SessionLink>,
     /// Rune's own flags (`--snap out.png`, `--tree`, `--script steps.json`), after `--`.
     #[arg(last = true, hide = true)]
     pub rune: Vec<String>,
@@ -211,6 +224,17 @@ impl Options {
                     })
                 })
                 .collect::<std::result::Result<_, _>>()?;
+        }
+        if let Some(link) = &options.link {
+            // Said without the link: a pairing link carries a secret, and none is repeated.
+            let parsed = crate::session_link::parse(link).map_err(|refusal| {
+                clap::Error::raw(
+                    clap::error::ErrorKind::ValueValidation,
+                    format!("{refusal}\n"),
+                )
+                .with_cmd(&command)
+            })?;
+            options.session_link = Some(parsed);
         }
         Ok(options)
     }
@@ -821,6 +845,8 @@ pub struct HostModel {
     pub shared_writes: Vec<hosts::WriteResult>,
     /// Listening TCP ports last read or reported for each terminal block in a held view.
     pub ports: HashMap<String, crate::ports::PortSnapshot>,
+    /// This client's SSH forwards, keyed by remote port. Survives control reconnects.
+    pub port_forwards: crate::ports::PortForwardSnapshot,
     /// Terminal blocks with an on-demand `com.superlogical.terminal.ports` read in flight or queued.
     pub ports_reading: HashSet<String>,
     /// Monotonic count of completed `com.superlogical.terminal.ports` reads on this connection.
@@ -1291,6 +1317,14 @@ pub enum HostCommand {
         epoch: u64,
         session: String,
     },
+    /// Local operations only. None of these go on the Rex connection.
+    StartPortForward {
+        remote_port: u16,
+    },
+    StopPortForward {
+        remote_port: u16,
+    },
+    StopAllPortForwards,
     /// Open or close on-demand Program Resume inspection on this epoch (API 24+).
     /// Only the selected foreground session is eligible for reads.
     WatchProgramResume {
@@ -3187,6 +3221,7 @@ async fn run_host(
     sender: flume::Sender<HostCommand>,
     shared: &Shared,
 ) -> Result<()> {
+    let mut forwards = forwards::ForwardManager::new(&configured, &startup, shared);
     let Startup {
         mut preferred,
         mut create,
@@ -3220,7 +3255,7 @@ async fn run_host(
             let endpoint = match &ssh {
                 Some(target) => {
                     shared.status("Connecting over SSH…", false);
-                    let opened = {
+                    let opening = async {
                         #[cfg(test)]
                         if ssh_program.is_some() || tunnel_dir.is_some() {
                             crate::ssh::Tunnel::open_with(
@@ -3230,14 +3265,27 @@ async fn run_host(
                                     .map_or(std::ffi::OsStr::new("ssh"), std::path::Path::as_os_str),
                                 ssh_auth_sock.as_deref(),
                                 tunnel_dir.as_deref(),
-                            )
-                            .await?
+                            ).await
                         } else {
-                            crate::ssh::Tunnel::open(target, ssh_auth_sock.as_deref()).await?
+                            crate::ssh::Tunnel::open(target, ssh_auth_sock.as_deref()).await
                         }
                         #[cfg(not(test))]
                         {
-                            crate::ssh::Tunnel::open(target, ssh_auth_sock.as_deref()).await?
+                            crate::ssh::Tunnel::open(target, ssh_auth_sock.as_deref()).await
+                        }
+                    };
+                    tokio::pin!(opening);
+                    // A stalled SSH login must not hold up Stop on a live forward.
+                    let opened = loop {
+                        tokio::select! {
+                            result = &mut opening => break result?,
+                            command = commands.recv_async(), if forwards.has_jobs() => {
+                                let Ok(command) = command else { return Ok(true) };
+                                if matches!(command, HostCommand::Shutdown) { return Ok(true); }
+                                if !forwards.handle(&command) {
+                                    deferred_commands.push_back(command);
+                                }
+                            }
                         }
                     };
                     let local = opened.endpoint().to_owned();
@@ -3543,6 +3591,7 @@ async fn run_host(
                 let blocked_front = !queued_ready && !deferred_commands.is_empty();
                 tokio::select! {
                     _ = expiry.tick() => {
+                        forwards.stop_closed_sessions();
                         shared.wake.flush_due();
                         state.prompts.expire(shared);
                         if exclusive { continue; }
@@ -3837,6 +3886,7 @@ async fn run_host(
                         // gone must not send the worker into a reconnect.
                         let Ok(mut command) = command else { let _ = control.close().await; return Ok(true); };
                         if matches!(command, HostCommand::Shutdown) { let _ = control.close().await; return Ok(true); }
+                        if forwards.handle(&command) { continue; }
                         if matches!(command, HostCommand::Reconnect) { return Ok(false); }
                         if let HostCommand::Prompts(enabled) = command {
                             prompts_enabled = enabled;
@@ -4423,6 +4473,9 @@ async fn run_host(
                     }
                 }
             };
+            if forwards.handle(&command) {
+                continue;
+            }
             match command {
                 HostCommand::Shutdown => return Ok(()),
                 HostCommand::Reconnect => retry_now = true,
@@ -5756,6 +5809,9 @@ async fn handle_command(
         | HostCommand::WatchSharedHosts
         | HostCommand::WatchPorts { .. }
         | HostCommand::ReadPorts { .. }
+        | HostCommand::StartPortForward { .. }
+        | HostCommand::StopPortForward { .. }
+        | HostCommand::StopAllPortForwards
         | HostCommand::WatchProgramResume { .. }
         | HostCommand::PutSharedHost { .. }
         | HostCommand::RemoveSharedHost { .. }

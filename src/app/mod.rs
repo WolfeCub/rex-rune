@@ -37,6 +37,7 @@ mod notify;
 mod server_page;
 mod server_pairing;
 mod server_tailscale;
+mod session_link;
 mod sounds;
 pub use notify::notify_restart_failure;
 mod host_key;
@@ -393,6 +394,7 @@ fn poll(s: &mut Workspace, clock: f64, tx: &mut Tx) -> bool {
     let settings_changed = s.poll_settings(now, tx);
     let prompts_changed = s.poll_prompts(now, tx);
     let focus_history_changed = s.poll_focus_history(now, tx);
+    let link_changed = s.poll_session_link(now, tx);
     let toolbar_changed = toolbar_reveal::poll(s, clock) | s.poll_cursor_blink(clock, tx);
     let mut changed = s.poll_navigation(now, tx)
         || remote_changed
@@ -400,6 +402,7 @@ fn poll(s: &mut Workspace, clock: f64, tx: &mut Tx) -> bool {
         || settings_changed
         || prompts_changed
         || focus_history_changed
+        || link_changed
         || toolbar_changed
         || activity_changed
         || terminals_changed
@@ -503,6 +506,21 @@ pub(crate) fn placeholder() -> Workspace {
     unreachable!("App::init builds the workspace")
 }
 
+/// Hands this launch's link to a Rex Rune window already open for the same settings on this
+/// display: true once one took it, and this launch has nothing more to do.
+pub fn forward_link(options: &Options) -> bool {
+    let Some(link) = &options.session_link else {
+        return false;
+    };
+    let settings = options.config.clone().unwrap_or_else(Settings::path);
+    let folder = platform::session_link::folder(&rex_rune::platform::dirs::runtime(), &settings);
+    platform::session_link::forward(
+        &folder,
+        link,
+        platform::session_link::activation_token().as_deref(),
+    )
+}
+
 pub enum StartupNotice {
     Error(String),
     Info(String),
@@ -568,9 +586,22 @@ pub fn run(
     } else {
         rex_rune::notify_coord::Coordinator::runtime()
     };
+    // Later launches with a `rex://session` link hand it to this window; a tooling run
+    // (Rune's flags) and the test build take none.
+    let links = if cfg!(test) || !rune_args.is_empty() {
+        platform::session_link::Registration::default()
+    } else {
+        let folder = platform::session_link::folder(&rex_rune::platform::dirs::runtime(), &path);
+        let link_handle = handle.clone();
+        platform::session_link::listen(
+            &folder,
+            Box::new(move |link, token| session_link::deliver(&link_handle, link, token)),
+        )
+    };
     exit::arm(
         sounds.shutdown(),
         coord.clone(),
+        links.clone(),
         restart_request.clone(),
         restart,
     );
@@ -581,6 +612,7 @@ pub fn run(
             workspace.restart = restart_request;
             workspace.sounds = sounds;
             workspace.notify_coord = coord;
+            workspace.links.registration = links;
             workspace.sync_presence();
             workspace.font_catalog();
             workspace.check_compositing();

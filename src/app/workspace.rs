@@ -292,6 +292,8 @@ pub struct Workspace {
     pub downloads: super::downloads::Downloads,
     /// Arrival-ordered `rex.ui` prompt queue and modal drafts (kept outside `Panel`).
     pub prompts: super::prompts::PromptStore,
+    /// `rex://session` links this window opens; see `session_link.rs`.
+    pub links: super::session_link::Links,
 }
 
 /// Each horizontal strip owns its measurements and scroll position. Compare
@@ -355,9 +357,18 @@ impl Workspace {
         let mut fonts = super::font_picker::FontState::new(&options, &settings);
         fonts.terminal = terminal_family;
         let launch_background_opacity = options.background_opacity;
+        // A link names a saved host or none: neither REX_SERVER nor the link adds one.
+        let link = options.session_link.clone();
+        let env_endpoint = env_endpoint.filter(|_| link.is_none());
+        let link_host = link.as_ref().map(|link| {
+            super::session_link::resolve(link, settings.hosts.iter().map(|h| h.endpoint.as_str()))
+        });
+        let link_index = link_host.and_then(Result::ok);
         let explicit_endpoint = options.endpoint.as_deref().or(env_endpoint);
-        let explicit_launch =
-            explicit_endpoint.is_some() || options.session.is_some() || options.creates_session();
+        let explicit_launch = explicit_endpoint.is_some()
+            || options.session.is_some()
+            || options.creates_session()
+            || link_index.is_some();
         let local = default_socket_endpoint();
         let added_endpoint = match explicit_endpoint {
             Some(ep) if !settings.hosts.iter().any(|h| h.endpoint == ep) => Some(ep.to_owned()),
@@ -380,8 +391,8 @@ impl Workspace {
             });
         }
         let wanted = explicit_endpoint.or(settings.last_host.as_deref());
-        let active = wanted
-            .and_then(|e| settings.hosts.iter().position(|h| h.endpoint == e))
+        let active = link_index
+            .or_else(|| wanted.and_then(|e| settings.hosts.iter().position(|h| h.endpoint == e)))
             .unwrap_or(0);
         if let Some(size) = options.font_size {
             settings.font_size = size;
@@ -557,6 +568,7 @@ impl Workspace {
             restart: Default::default(),
             downloads: Default::default(),
             prompts: Default::default(),
+            links: Default::default(),
         };
         // A window that opens with its default buttons has no change of theirs to reveal a
         // tab for.
@@ -601,8 +613,13 @@ impl Workspace {
                 .get(this.active)
                 .map(|h| h.endpoint.clone());
         }
+        this.links.launch = link_index.zip(link);
         for index in 0..this.settings.hosts.len() {
             connect(&mut this, index, explicit_launch);
+        }
+        this.arm_launch_link();
+        if let Some(Err(why)) = link_host {
+            this.warn(why);
         }
         if !explicit_launch {
             this.restore_last_workspace();
@@ -617,6 +634,12 @@ impl Workspace {
 
     pub(super) fn startup_session(&self, index: usize, explicit: bool) -> StartupSession {
         let host = &self.settings.hosts[index];
+        if let Some((_, link)) = self.links.launch.as_ref().filter(|(i, _)| *i == index) {
+            return StartupSession {
+                preferred: Some(link.session.clone()),
+                create: None,
+            };
+        }
         if explicit && index == self.active {
             StartupSession {
                 preferred: self.options.session.clone(),
@@ -840,6 +863,7 @@ impl Workspace {
     pub fn sync_host(&mut self, id: HostId, tx: &mut Tx) {
         if let Some(index) = self.host_index(id) {
             self.sync(index, tx);
+            self.settle_session_link(tx);
         }
     }
 
@@ -1289,6 +1313,7 @@ impl Workspace {
         self.sync_presence();
         self.bindings.sequence.clear();
         if focused {
+            self.links.registration.focused();
             self.reload_shortcuts();
             self.check_compositing();
         } else {
@@ -2332,7 +2357,7 @@ impl Workspace {
                 self.select(host, id, tx)
             }
             Intent::ActivityTab(target) => self.choose_activity(target, tx),
-            Intent::Port(key) => self.use_port(&key, false, tx),
+            Intent::Port(key) => self.use_port(&key, super::ports::PortAction::Copy, tx),
             Intent::InspectProgramResume => {}
             Intent::Tab(id) => {
                 if let Some(session) = self.model().selected.clone() {
@@ -2972,6 +2997,7 @@ impl Workspace {
                 }
                 self.session_request(&target, "session.move", payload);
             }
+            SessionAction::CopyLink => self.copy_session_link(&target, tx),
             SessionAction::Close => {
                 self.close_session(target, tx);
             }
@@ -3604,7 +3630,7 @@ impl Workspace {
             return;
         }
         if self.ports_target().is_some() {
-            self.submit_port(false, tx);
+            self.submit_port(super::ports::PortAction::Copy, tx);
             return;
         }
         let Some(panel) = &self.panel else { return };

@@ -2354,7 +2354,7 @@ impl Workspace {
                 self.select(host, id, tx)
             }
             Intent::ActivityTab(target) => self.choose_activity(target, tx),
-            Intent::Port(key) => self.use_port(&key, false, tx),
+            Intent::Port(key) => self.use_port(&key, super::ports::PortAction::Copy, tx),
             Intent::InspectProgramResume => {}
             Intent::Tab(id) => {
                 if let Some(session) = self.model().selected.clone() {
@@ -3621,7 +3621,7 @@ impl Workspace {
             return;
         }
         if self.ports_target().is_some() {
-            self.submit_port(false, tx);
+            self.submit_port(super::ports::PortAction::Copy, tx);
             return;
         }
         let Some(panel) = &self.panel else { return };

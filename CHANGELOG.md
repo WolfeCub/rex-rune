@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- **The Nix package no longer leaks its library path to desktop applications ([#429](https://github.com/shuv1337/rex-rune/issues/429)).** Ctrl+clicking a link and `rex open` from a Nix-installed Rex Rune now launch `xdg-open` and the browser with the user's own environment on non-NixOS systems such as Linux Mint and Ubuntu. The installed binary carries its runtime libraries in its `DT_RUNPATH` instead of a wrapper that prepends `LD_LIBRARY_PATH` and `PATH`. Thanks to [@RmStorm](https://github.com/RmStorm) for the report.
+
 ## 0.22.1 - 2026-12-16
 
 The Linux AppImages now start on minimal X11 systems and older distributions. They are built on `ubuntu:22.04`, so they need glibc 2.35 (`GLIBC_2.35`) or newer instead of 2.39, and carry fallback copies of the four allowlisted X11 libraries: `libxkbcommon.so.0`, `libxkbcommon-x11.so.0`, `libxcb-xkb.so.1` and `libXcursor.so.1`. Every release now checks each AppImage with offline `ubuntu:22.04` `xvfb-run` X11 smoke tests on both `x86_64` and `aarch64` before publishing. The other release formats are unchanged.

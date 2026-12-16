@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- **The AppImages start on minimal X11 systems and older distributions ([#427](https://github.com/shuv1337/rex-rune/issues/427)).** On a system without libxkbcommon-x11, such as AppImageHub's Ubuntu test, the 0.22.0 AppImage stopped before opening its window. The AppImages now carry a fallback copy of libxkbcommon, libxkbcommon-x11, libxcb-xkb and libXcursor, and are built on Ubuntu 22.04, so they need glibc 2.35 or newer instead of 2.39 (the aarch64 one refused to start on anything older). They still use the system's own graphics drivers, Wayland or X11 and fontconfig. Every release now starts each AppImage on X11 in a minimal Ubuntu 22.04 container before publishing. The other formats are unchanged.
+
 ## 0.22.0 - 2026-12-15
 
 Linux releases now include signed x86_64 and aarch64 AppImages for immutable desktops such as Bazzite and Fedora Kinoite. Rex Rune adds server-owner device pairing in Settings → Server, `rex://session` links to jump straight to a session or tab, managed loopback SSH port forwards in Listening ports, and Linux background opacity. Desktop notifications and activity sounds now coordinate across open windows, and SSH connections work on hosts where `cat` is aliased.

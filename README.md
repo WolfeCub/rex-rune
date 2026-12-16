@@ -28,7 +28,9 @@ client, launcher and icons, never the `rex` server.
   `curl --proto '=https' --tlsv1.2 -fsSL https://github.com/shuv1337/rex-rune/releases/latest/download/install.sh | sh`.
   Releases after 0.21.0 add x86_64 and aarch64 [AppImages](docs/install.md#appimage)
   for immutable desktops such as Bazzite and Fedora Kinoite (no root or `rpm-ostree`
-  layering; Gear Lever adds them to the menu); the installer needs no root there either.
+  layering; Gear Lever adds them to the menu). Starting with the release after 0.22.0
+  they are built on Ubuntu 22.04 and need only glibc 2.35. The installer needs no root
+  there either.
   `.deb`, tarball, Nix, signatures and uninstall are in
   [Installing Rex Rune](docs/install.md).
 - **macOS: source build only.** Build with the Xcode command-line tools and Zig;

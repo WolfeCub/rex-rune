@@ -20,8 +20,11 @@ fn managed_forwards_only_reach_ipv4_loopback_over_valid_ssh() {
         "wss://box",
         "ssh://-bad",
         "ssh://box:0",
+        "ssh://user\u{7f}@box",
+        "ssh://user@bo\u{202e}x",
     ] {
         assert!(managed_forward_target(endpoint, &entry).is_none());
+        assert!(ssh_forward_command(endpoint, &entry.address, entry.port).is_none());
     }
     for addr in ["127.0.0.1", "0.0.0.0"] {
         entry.address = PortAddress::parse(addr);

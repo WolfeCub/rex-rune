@@ -255,6 +255,33 @@ fn clipboard(rt: &mut Runtime<Workspace>) -> rune::clipboard::MemoryClipboard {
 }
 
 #[test]
+fn filtering_out_managed_forwards_shows_no_matches() {
+    for (connected, api_revision) in [(false, 21), (true, 14), (true, 21)] {
+        let (mut ws, _rx) = fixture(SSH);
+        let model = &mut ws.hosts[0].model;
+        model.connected = connected;
+        model.protocol.api_revision = Some(api_revision);
+        for id in ["block:a", "block:b", "block:c"] {
+            model.ports.insert(id.into(), report("ok", &[], ""));
+        }
+        model
+            .port_forwards
+            .insert(80, rex_rune::ports::PortForwardState::Starting);
+        ws.show_ports(None);
+        assert_eq!(ws.entries().len(), 1);
+        assert_eq!(ws.entries()[0].group, "Managed forwards");
+        ws.panel.as_mut().unwrap().inputs[0].text = "no such port".into();
+        assert!(ws.entries().is_empty());
+        let rt = runtime(ws);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|el| el.text.as_deref() == Some("No matching ports."))
+        );
+    }
+}
+
+#[test]
 fn groups_follow_the_invoking_pane_then_server_order_and_filter_all_fields() {
     let (mut ws, _rx) = fixture(UNIX);
     fill(&mut ws);

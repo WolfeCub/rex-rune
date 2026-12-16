@@ -116,6 +116,7 @@ impl Forward {
         let mut command = Command::new(&self.program);
         apply_agent_std(&mut command, self.agent.borrow().as_deref());
         command
+            .env("LC_ALL", "C") // failure() classifies the SSH diagnostics.
             .args(self.target.options())
             .args([
                 "-N",
@@ -211,7 +212,6 @@ impl Forward {
             else {
                 return Some("SSH reconnect limit reached");
             };
-            assigned = Some(local);
             attempt = next;
             report(State::Reconnecting { local, attempt });
             tokio::select! {

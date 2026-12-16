@@ -12,6 +12,7 @@ if '-L' not in args or not args[args.index('-L')+1].startswith('127.0.0.1:'):
     sys.exit(255)
 spec = args[args.index('-L')+1].split(':')
 assert spec[::2] == ['127.0.0.1', '127.0.0.1']
+assert os.getenv('LC_ALL') == 'C'
 with open('calls', 'a') as f:
     print(json.dumps([args, os.getenv('SSH_AUTH_SOCK')]), file=f)
 if path('reject').exists():
@@ -21,6 +22,10 @@ if path('reject').exists():
 if path('conflict').exists():
     path('conflict').unlink()
     print('bind: Address already in use', file=sys.stderr)
+    sys.exit(255)
+if path('transient').exists():
+    path('transient').unlink()
+    print('Connection refused', file=sys.stderr)
     sys.exit(255)
 while not path('ready').exists(): time.sleep(.01)
 s = socket.socket()
@@ -190,6 +195,48 @@ async fn managed_forward_waits_for_listener_reconnects_on_same_port_and_stops_of
         .unwrap();
     wait_for(limit, || state().is_none()).await;
     std::net::TcpListener::bind(("127.0.0.1", local)).unwrap();
+}
+
+#[tokio::test]
+async fn managed_forward_can_change_ports_before_first_active_listener() {
+    use crate::{ports::PortForwardState::*, ssh::forward::Forward};
+    use std::{cell::RefCell, net::TcpListener};
+    use tokio::sync::{oneshot, watch};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let program = crate::ssh::fake_tool::write(&root.join("ssh"), FORWARD_SSH);
+    std::fs::write(root.join("transient"), "").unwrap();
+    let preferred = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let remote = preferred.local_addr().unwrap().port();
+    let (_agent, agent) = watch::channel(None);
+    let (stop, stopped) = oneshot::channel();
+    let stop = std::cell::Cell::new(Some(stop));
+    let occupied = RefCell::new(None);
+    let forward = Forward {
+        target: crate::ssh::Target::parse("ssh://fixture").unwrap().unwrap(),
+        program,
+        agent,
+        remote,
+    };
+    let report = |state| match state {
+        Reconnecting { local, attempt: 1 } => {
+            // Claim the first candidate synchronously, before the retry can start.
+            let listener = TcpListener::bind(("127.0.0.1", local)).unwrap();
+            occupied.replace(Some(listener));
+            std::fs::write(root.join("ready"), "").unwrap();
+        }
+        Active { local } => {
+            let first = occupied.borrow();
+            assert_ne!(local, first.as_ref().unwrap().local_addr().unwrap().port());
+            stop.take().unwrap().send(()).unwrap();
+        }
+        other => panic!("unexpected forward state: {other:?}"),
+    };
+    let result = tokio::time::timeout(Duration::from_secs(6), forward.run(stopped, report))
+        .await
+        .unwrap();
+    assert_eq!(result, None);
 }
 
 #[tokio::test]

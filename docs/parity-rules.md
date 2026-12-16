@@ -40,7 +40,7 @@ by this ledger.
 | Opening `file:` links | `file:` links are refused. Only `http`, `https`, `ftp` and `mailto` links open. |
 | Open on downloads | The client never opens a downloaded file. A saved row offers **Show in folder** and a copy-only drag. |
 | More remote-control verbs | The remote allowed set stays as it is: eight view-only actions, tab mute and opening one `http` or `https` link. The pinned allowed-set test stays pinned. |
-| Broader client port forwarding | Only a person in Listening ports may start a managed SSH forward ([#421](https://github.com/shuv1337/rex-rune/issues/421), dedicated security review required before merge). No automatic link forwarding, remote requests or arbitrary targets. |
+| Broader client port forwarding | Only a person in Listening ports may start a managed SSH forward ([#421](https://github.com/shuv1337/rex-rune/issues/421)). No automatic link forwarding, remote requests or arbitrary targets. |
 
 A pull request that touches one of these four without its review is out of
 policy, whatever else it does.

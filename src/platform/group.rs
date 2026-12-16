@@ -11,13 +11,17 @@ impl Group {
     pub fn spawn(command: &mut Command) -> io::Result<Self> {
         use std::os::unix::process::CommandExt;
         command.process_group(0);
-        // The thread doing the fork is the host thread for the child's lifetime.
-        // Only the prctl system call runs between fork and exec.
         #[cfg(target_os = "linux")]
         unsafe {
-            command.pre_exec(|| {
+            // The host thread that forks lives as long as the child. Check for
+            // the parent exiting before the death signal was armed.
+            let parent = libc::getpid();
+            command.pre_exec(move || {
                 if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) == -1 {
                     return Err(io::Error::last_os_error());
+                }
+                if libc::getppid() != parent {
+                    libc::_exit(1);
                 }
                 Ok(())
             });

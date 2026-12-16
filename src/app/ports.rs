@@ -392,7 +392,8 @@ impl Workspace {
             }),
             ..Coverage::default()
         };
-        if !model.port_forwards.is_empty() {
+        let has_forwards = !model.port_forwards.is_empty();
+        if has_forwards {
             coverage.locality = Some(locality);
             coverage.remote = Some(if model.connected {
                 format!("Remote ports on {}", host.label)
@@ -403,12 +404,14 @@ impl Workspace {
                 )
             });
         }
-        if !model.connected {
-            coverage.empty = "Host is disconnected.";
-            return coverage;
-        }
         if !supported(model) {
-            coverage.empty = "This Rex server can't list ports. Update Rex on the host.";
+            coverage.empty = if has_forwards {
+                "No matching ports."
+            } else if !model.connected {
+                "Host is disconnected."
+            } else {
+                "This Rex server can't list ports. Update Rex on the host."
+            };
             return coverage;
         }
         coverage.locality = Some(locality);
@@ -443,7 +446,7 @@ impl Workspace {
             (false, true) => Some(CAPPED),
             _ => None,
         };
-        coverage.empty = if any_ports {
+        coverage.empty = if any_ports || has_forwards {
             "No matching ports."
         } else if reading {
             "Reading ports…"

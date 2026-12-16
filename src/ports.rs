@@ -536,7 +536,12 @@ pub fn managed_forward_target(endpoint: &str, entry: &PortEntry) -> Option<crate
     {
         return None;
     }
-    crate::ssh::Target::parse(endpoint).ok()?
+    let target = crate::ssh::Target::parse(endpoint).ok()??;
+    let destination = target.destination();
+    if destination.is_empty() || destination.chars().any(has_control_or_bidi) {
+        return None;
+    }
+    Some(target)
 }
 
 pub fn preferred_local_port(remote: u16) -> u16 {

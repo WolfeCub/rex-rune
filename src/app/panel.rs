@@ -566,6 +566,7 @@ pub enum PanelKind {
     /// Download a file from the captured pane's machine; see `downloads.rs`.
     Download(super::downloads::Dialog),
     PairDevice(super::pair_device::Dialog),
+    PairingSheet(super::server_pairing::Sheet),
     Prompt(super::prompts::PromptKey),
     Directory(super::directory::Browser),
     /// The Downloads popover: this launch's transfers.
@@ -589,6 +590,7 @@ pub struct Panel {
     pub activity_refresh: Option<std::time::Instant>,
     pub server_refresh: Option<std::time::Instant>,
     pub stop_server: Option<super::server_page::StopTarget>,
+    pub pairing_remove: Option<super::server_pairing::RemoveTarget>,
     /// The built-in Tailscale change a confirmation was opened for.
     pub tailscale: Option<super::server_tailscale::TailscaleTarget>,
     pub error: Option<String>,
@@ -649,6 +651,7 @@ impl Panel {
             activity_refresh: None,
             server_refresh: None,
             stop_server: None,
+            pairing_remove: None,
             tailscale: None,
             error: None,
             target: None,
@@ -709,6 +712,7 @@ impl Panel {
             | PanelKind::AgentChange { .. }
             | PanelKind::Download(_)
             | PanelKind::PairDevice(_)
+            | PanelKind::PairingSheet(_)
             | PanelKind::Prompt(_)
             | PanelKind::Directory(_)
             | PanelKind::Downloads => false,

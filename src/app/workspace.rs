@@ -120,6 +120,7 @@ pub struct Workspace {
     pub panel: Option<Panel>,
     pub(super) ports_watch: Option<super::ports::Watch>,
     pub(super) program_resume_watch: Option<super::program_resume::Watch>,
+    pub(super) pairing_watch: Option<(HostId, u64)>,
     pub notices: Vec<Notice>,
     next_notice: u64,
     zoom_notice: Option<u64>,
@@ -455,6 +456,7 @@ impl Workspace {
             panel: None,
             ports_watch: None,
             program_resume_watch: None,
+            pairing_watch: None,
             notices: Vec::new(),
             next_notice: 0,
             zoom_notice: None,
@@ -2104,6 +2106,7 @@ impl Workspace {
         self.observe_navigation();
         self.navigation.cancel();
         self.settings.hosts[host].collapsed = false;
+        self.leave_pairing_host(host);
         self.active = host;
         self.drag = None;
         self.layer_drag = None;
@@ -2714,6 +2717,7 @@ impl Workspace {
         }
         self.settings.hosts[host].collapsed = false;
         self.leave_for_server(tx);
+        self.leave_pairing_host(host);
         self.active = host;
         self.drag = None;
         self.layer_drag = None;
@@ -3271,6 +3275,7 @@ impl Workspace {
                     || matches!(
                         method,
                         "server.stop"
+                            | super::server_pairing::REMOVE
                             | super::server_tailscale::DISABLE
                             | super::server_tailscale::LOGOUT
                     ) && matches!(p.kind, PanelKind::Settings)
@@ -3336,6 +3341,7 @@ impl Workspace {
                     | PanelKind::StartSsh { .. }
                     | PanelKind::InstallSsh { .. }
                     | PanelKind::PairDevice(_)
+                    | PanelKind::PairingSheet(_)
                     | PanelKind::Prompt(_)
                     | PanelKind::Themes
                     | PanelKind::Fonts(_)
@@ -3435,6 +3441,9 @@ impl Workspace {
 
     pub(super) fn take_panel(&mut self) -> Option<Panel> {
         let panel = self.panel.take();
+        if let Some(PanelKind::PairingSheet(sheet)) = panel.as_ref().map(|p| &p.kind) {
+            self.forget_pairing_link(sheet.host, sheet.epoch);
+        }
         // Rune can no longer deliver DragEnd to a row once its popover unmounts.
         if matches!(panel.as_ref().map(|p| &p.kind), Some(PanelKind::Downloads)) {
             self.downloads.dragging = None;
@@ -3947,6 +3956,14 @@ impl Workspace {
                     self.cancel_panel(tx);
                     if let Some(target) = target {
                         self.confirm_stop_server(target);
+                    }
+                    return;
+                }
+                if method == super::server_pairing::REMOVE {
+                    let target = self.panel.as_ref().and_then(|p| p.pairing_remove.clone());
+                    self.cancel_panel(tx);
+                    if let Some(target) = target {
+                        self.confirm_remove_pairing(target);
                     }
                     return;
                 }

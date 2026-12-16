@@ -2,9 +2,15 @@
 
 ## Unreleased
 
+## 0.22.1 - 2026-12-16
+
+The Linux AppImages now start on minimal X11 systems and older distributions. They are built on `ubuntu:22.04`, so they need glibc 2.35 (`GLIBC_2.35`) or newer instead of 2.39, and carry fallback copies of the four allowlisted X11 libraries: `libxkbcommon.so.0`, `libxkbcommon-x11.so.0`, `libxcb-xkb.so.1` and `libXcursor.so.1`. Every release now checks each AppImage with offline `ubuntu:22.04` `xvfb-run` X11 smoke tests on both `x86_64` and `aarch64` before publishing. The other release formats are unchanged.
+
+If an older client was running when you upgraded, quit and reopen Rex Rune once to use 0.22.1. Your server sessions keep running.
+
 ### Fixed
 
-- **The AppImages start on minimal X11 systems and older distributions ([#427](https://github.com/shuv1337/rex-rune/issues/427)).** On a system without libxkbcommon-x11, such as AppImageHub's Ubuntu test, the 0.22.0 AppImage stopped before opening its window. The AppImages now carry a fallback copy of libxkbcommon, libxkbcommon-x11, libxcb-xkb and libXcursor, and are built on Ubuntu 22.04, so they need glibc 2.35 or newer instead of 2.39 (the aarch64 one refused to start on anything older). They still use the system's own graphics drivers, Wayland or X11 and fontconfig. Every release now starts each AppImage on X11 in a minimal Ubuntu 22.04 container before publishing. The other formats are unchanged.
+- **The AppImages start on minimal X11 systems and older distributions ([#427](https://github.com/shuv1337/rex-rune/issues/427), [#428](https://github.com/shuv1337/rex-rune/pull/428)).** On a system without libxkbcommon-x11, such as AppImageHub's Ubuntu test, the 0.22.0 AppImage stopped before opening its window. The AppImages now carry a fallback copy of libxkbcommon, libxkbcommon-x11, libxcb-xkb and libXcursor, and are built on Ubuntu 22.04, so they need glibc 2.35 or newer instead of 2.39 (the aarch64 one refused to start on anything older). They still use the system's own graphics drivers, Wayland or X11 and fontconfig. Every release now starts each AppImage on X11 in a minimal Ubuntu 22.04 container before publishing. The other formats are unchanged.
 
 ## 0.22.0 - 2026-12-15
 

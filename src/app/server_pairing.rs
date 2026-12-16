@@ -331,6 +331,7 @@ fn request_card(
             "Compare this code with the code on the device in your hand. Confirm only if they match.",
         ),
         kit::row_frame(false)
+            .justify_end()
             .gap(8.)
             .child(if busy {
                 kit::unavailable(&confirm_key, "Confirm", "Waiting for Rex")
@@ -411,7 +412,7 @@ pub fn section(s: &Workspace, model: &HostModel, endpoint: &str) -> El {
     }
     let mut contents = Vec::new();
     if let Some(why) = manage.as_ref().err() {
-        status_rows.push(kit::row_frame(false).child(kit::unavailable(
+        status_rows.push(kit::row_frame(false).justify_end().child(kit::unavailable(
             "pair-open",
             "Pair new device…",
             why,
@@ -422,6 +423,7 @@ pub fn section(s: &Workspace, model: &HostModel, endpoint: &str) -> El {
         let close_target = target.clone();
         status_rows.push(
             kit::row_frame(false)
+                .justify_end()
                 .gap(8.)
                 .child(if busy {
                     kit::unavailable("pair-open", "Pair new device…", "Waiting for Rex")

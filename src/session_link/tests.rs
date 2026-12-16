@@ -81,6 +81,17 @@ fn copied_links_never_carry_a_secret_from_the_saved_endpoint() {
     }
 }
 
+#[test]
+fn ssh_endpoints_with_queries_or_fragments_are_not_copied() {
+    for saved in [
+        "ssh://box?token=secret",
+        "SSH://carol@box/run/rex.sock#secret",
+        "ssh://carol:secret?pass@box/run/rex.sock",
+    ] {
+        assert_eq!(format(saved, "s", Some("w")), None);
+    }
+}
+
 /// A fixed-seed xorshift, so the property runs the same way every time.
 struct Rng(u64);
 

@@ -24,6 +24,7 @@ use std::time::{Duration, Instant};
 pub const WAIT: Duration = Duration::from_secs(30);
 /// The longest a later launch waits for this window to take its link.
 const TAKE: Duration = Duration::from_secs(3);
+const OPEN_DIALOG: &str = "Finish or cancel the open dialog, then open the link again.";
 
 /// A link waiting for its host to connect.
 #[derive(Debug)]
@@ -92,6 +93,10 @@ impl Workspace {
         let Some(host) = self.hosts.get(index) else {
             return;
         };
+        if self.link_blocked() {
+            self.warn(OPEN_DIALOG);
+            return;
+        }
         // A newer link replaces one still waiting.
         self.links.pending = Some(Pending {
             host: host.id,
@@ -188,7 +193,7 @@ impl Workspace {
     fn go_to_link(&mut self, index: usize, session: String, window: Option<String>, tx: &mut Tx) {
         let label = self.settings.hosts[index].label.clone();
         if self.link_blocked() {
-            self.warn("Finish or cancel the open dialog, then open the link again.");
+            self.warn(OPEN_DIALOG);
             return;
         }
         let model = &self.hosts[index].model;

@@ -10,16 +10,17 @@ rex://session?host=<endpoint>&session=<session ID>&tab=<tab ID>
 
 ## Copying a link
 
-Right-click a session in the sidebar or the switcher for **Copy session link**,
-or a tab in the toolbar or the sidebar for **Copy tab link**. Both work while
-the host is offline and send nothing to the server.
+Right-click a session in the sidebar or the toolbar's session chip for **Copy
+session link**, or a tab in the toolbar or the sidebar for **Copy tab link**.
+Both work while the host is offline and send nothing to the server.
 
 `host` is the saved host's endpoint in its canonical form (lower-case scheme and
 host name, no default port, no trailing `/`), percent-encoded where needed. A
 copied link never carries anything secret from that endpoint: a web endpoint
 (`https`, `http`, `wss`, `ws`) loses its user name, password, query and fragment,
-and an SSH endpoint keeps its user name but loses a password. `host=local` is
-also read, and names the saved host with this computer's own Rex socket.
+and an SSH endpoint keeps its user name but loses a password. SSH endpoints
+containing `?` or `#` cannot be copied as links. `host=local` is also read, and
+names the saved host with this computer's own Rex socket.
 
 ## Opening a link
 

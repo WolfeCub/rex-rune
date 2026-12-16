@@ -174,6 +174,34 @@ fn a_link_from_another_launch_selects_its_session_or_tab_on_its_host() {
 }
 
 #[test]
+fn a_closed_tab_link_waits_for_refusal_and_restores_the_previous_host() {
+    for session_vanished in [false, true] {
+        let (ws, _zero, one) = two_hosts(true);
+        let mut rt = runtime(ws);
+        rt.update(|s, tx| s.open_session_link(link("b", Some("missing")), tx));
+        assert_eq!(visits(&one), [("b".into(), Some("missing".into()))]);
+        rt.update(|s, _| s.observe_navigation());
+        let id = rt.state.navigation.pending.as_ref().unwrap().id;
+        assert!(!noticed(&rt.state, "That tab is no longer open"));
+
+        rt.update(move |s, _| {
+            if session_vanished {
+                s.hosts[1]
+                    .model
+                    .sessions
+                    .retain(|item| item.session_id != "b");
+            } else {
+                s.hosts[1].model.navigation_result = Some((id, false));
+            }
+            s.observe_navigation();
+        });
+        assert_eq!(rt.state.active, 0);
+        assert!(rt.state.navigation.pending.is_none());
+        assert!(noticed(&rt.state, "That tab is no longer open"));
+    }
+}
+
+#[test]
 fn a_link_that_cannot_be_opened_changes_nothing_and_says_why() {
     let (ws, zero, one) = two_hosts(true);
     let mut rt = runtime(ws);
@@ -239,6 +267,39 @@ fn a_link_never_dismisses_a_question_or_a_form() {
     rt.update(|s, tx| s.open_session_link(link("a", None), tx));
     assert!(rt.state.panel.is_none());
     assert_eq!(visits(&one), [("a".into(), None)]);
+}
+
+#[test]
+fn an_offline_link_is_refused_if_a_form_is_open_on_receipt_or_connection() {
+    for form_already_open in [true, false] {
+        let (ws, zero, one) = two_hosts(false);
+        let mut rt = runtime(ws);
+        rt.update(move |s, tx| {
+            if !form_already_open {
+                s.open_session_link(link("a", None), tx);
+                assert!(s.links.pending.is_some());
+            }
+            s.open_panel(
+                PanelKind::Form(Form::RenameSession(None)),
+                "Rename session",
+                &[("Session name", "", "half typed")],
+            );
+            if form_already_open {
+                s.open_session_link(link("a", None), tx);
+            } else {
+                s.hosts[1].model.connected = true;
+                s.settle_session_link(tx);
+            }
+        });
+        assert!(noticed(&rt.state, "Finish or cancel the open dialog"));
+        assert!(rt.state.links.pending.is_none());
+        assert_eq!(
+            rt.state.panel.as_ref().unwrap().inputs[0].text,
+            "half typed"
+        );
+        assert_eq!(rt.state.active, 0);
+        assert!(zero.is_empty() && one.is_empty());
+    }
 }
 
 #[test]

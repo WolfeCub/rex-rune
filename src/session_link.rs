@@ -255,8 +255,8 @@ pub fn valid_id(id: &str) -> bool {
 }
 
 /// A saved endpoint as a link names it: canonical, and without a user name, password, query
-/// or fragment on a web endpoint or a password on an SSH one. None for one that cannot be
-/// named in a link (empty, too long or with control characters).
+/// or fragment on a web endpoint or a password on an SSH one. An SSH endpoint with a query
+/// or fragment cannot be named, nor can an empty, overlong or control-containing endpoint.
 pub fn sanitize_endpoint(endpoint: &str) -> Option<String> {
     let canonical = crate::hosts::canonical_endpoint(endpoint);
     let clean = match canonical.split_once("://") {
@@ -269,6 +269,10 @@ pub fn sanitize_endpoint(endpoint: &str) -> Option<String> {
             url.as_str().trim_end_matches('/').to_owned()
         }
         Some(("ssh", rest)) => {
+            // SSH socket paths are literal. Don't guess which part to keep or copy the suffix.
+            if rest.contains(['?', '#']) {
+                return None;
+            }
             let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
             match authority.rsplit_once('@') {
                 Some((user, host)) => {

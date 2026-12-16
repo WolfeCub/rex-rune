@@ -75,7 +75,7 @@ impl Registration {
     }
 
     /// Whether this window takes links.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub fn is_listening(&self) -> bool {
         self.0.is_some()
     }
@@ -104,7 +104,9 @@ pub fn activation_token() -> Option<String> {
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn valid_token(token: &str) -> bool {
-    !token.is_empty() && token.len() <= MAX_TOKEN && token.bytes().all(|b| b.is_ascii_graphic())
+    !token.trim().is_empty()
+        && token.len() <= MAX_TOKEN
+        && token.bytes().all(|b| b == b' ' || b.is_ascii_graphic())
 }
 
 /// What a launch sends.
@@ -136,11 +138,15 @@ fn read_frame(bytes: &[u8]) -> Option<(SessionLink, String)> {
 #[cfg(target_os = "linux")]
 mod imp {
     use super::*;
+    use rex_rune::platform::dirs;
     use std::{
         io::{Read, Write},
-        os::unix::{
-            fs::PermissionsExt,
-            net::{UnixListener, UnixStream},
+        os::{
+            fd::AsRawFd,
+            unix::{
+                fs::{FileTypeExt, MetadataExt, PermissionsExt},
+                net::{UnixListener, UnixStream},
+            },
         },
         sync::atomic::{AtomicBool, AtomicU32, Ordering},
         time::{Duration, SystemTime, UNIX_EPOCH},
@@ -174,8 +180,10 @@ mod imp {
 
     pub fn listen(folder: &Path, deliver: Deliver) -> Option<Listening> {
         static NEXT: AtomicU32 = AtomicU32::new(1);
-        rex_rune::platform::dirs::private(folder.parent()?).ok()?;
-        rex_rune::platform::dirs::private(folder).ok()?;
+        let parent = folder.parent()?;
+        for directory in [parent.parent()?, parent, folder] {
+            dirs::private(directory).ok()?;
+        }
         // A socket left by an earlier process with this pid is stale: it is replaced.
         let name = format!(
             "w{}-{}",
@@ -237,7 +245,26 @@ mod imp {
         let _ = stream.write_all(if taken { b"ok\n" } else { b"no\n" });
     }
 
+    fn is_private_dir(path: &Path) -> bool {
+        std::fs::symlink_metadata(path).is_ok_and(|meta| {
+            meta.is_dir() && meta.uid() == unsafe { libc::getuid() } && meta.mode() & 0o077 == 0
+        })
+    }
+
+    fn is_user_socket(path: &Path) -> bool {
+        std::fs::symlink_metadata(path).is_ok_and(|meta| {
+            meta.file_type().is_socket() && meta.uid() == unsafe { libc::getuid() }
+        })
+    }
+
     pub fn forward(folder: &Path, link: &SessionLink, token: Option<&str>) -> bool {
+        if !folder.parent().is_some_and(|parent| {
+            parent.parent().is_some_and(is_private_dir)
+                && is_private_dir(parent)
+                && is_private_dir(folder)
+        }) {
+            return false;
+        }
         let Ok(entries) = std::fs::read_dir(folder) else {
             return false;
         };
@@ -245,6 +272,7 @@ mod imp {
             .flatten()
             .map(|entry| entry.path())
             .filter(|path| path.extension().is_some_and(|e| e == "sock"))
+            .filter(|path| is_user_socket(path))
             .map(|socket| {
                 let focused = std::fs::read_to_string(socket.with_extension("focus"))
                     .ok()
@@ -263,7 +291,7 @@ mod imp {
                     if matches!(
                         error.kind(),
                         std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound
-                    ) =>
+                    ) && is_user_socket(&socket) =>
                 {
                     // A window that ended without removing its socket.
                     let _ = std::fs::remove_file(&socket);
@@ -276,7 +304,13 @@ mod imp {
     }
 
     fn offer(socket: &Path, frame: &[u8]) -> std::io::Result<bool> {
+        if !is_user_socket(socket) {
+            return Ok(false);
+        }
         let mut stream = UnixStream::connect(socket)?;
+        if !peer_has_uid(&stream, unsafe { libc::getuid() }) {
+            return Ok(false);
+        }
         stream.set_write_timeout(Some(Duration::from_secs(2)))?;
         // The window answers once its own thread has taken the link.
         stream.set_read_timeout(Some(Duration::from_secs(5)))?;
@@ -285,6 +319,36 @@ mod imp {
         let mut answer = Vec::new();
         (&mut stream).take(8).read_to_end(&mut answer)?;
         Ok(answer == b"ok\n")
+    }
+
+    fn peer_has_uid(stream: &UnixStream, uid: libc::uid_t) -> bool {
+        let mut cred = libc::ucred {
+            pid: 0,
+            uid: 0,
+            gid: 0,
+        };
+        let size = std::mem::size_of_val(&cred) as libc::socklen_t;
+        let mut len = size;
+        // SAFETY: The stream owns the descriptor and both output buffers have the specified size.
+        let result = unsafe {
+            libc::getsockopt(
+                stream.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_PEERCRED,
+                (&mut cred as *mut libc::ucred).cast(),
+                &mut len,
+            )
+        };
+        result == 0 && len == size && cred.uid == uid
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn peer_credentials_must_match_the_users_uid() {
+        let (stream, _peer) = UnixStream::pair().unwrap();
+        let uid = unsafe { libc::getuid() };
+        assert!(peer_has_uid(&stream, uid));
+        assert!(!peer_has_uid(&stream, uid ^ 1));
     }
 }
 
@@ -323,13 +387,16 @@ mod tests {
 
     #[test]
     fn a_frame_carries_the_link_and_token_and_nothing_else() {
-        let sent = frame(&link(), Some("token-1"));
-        assert_eq!(read_frame(&sent), Some((link(), "token-1".into())));
-        assert_eq!(
-            read_frame(&frame(&link(), Some("bad token"))),
-            Some((link(), String::new())),
-            "a token with a space is not passed on"
-        );
+        for token in ["token-1", "launcher/Rex Rune/123-0-host_TIME42"] {
+            let sent = frame(&link(), Some(token));
+            assert_eq!(read_frame(&sent), Some((link(), token.into())));
+        }
+        for token in ["   ", "bad\ttoken", "bad\ntoken", "bad\u{7}token"] {
+            assert_eq!(
+                read_frame(&frame(&link(), Some(token))),
+                Some((link(), String::new()))
+            );
+        }
         let url = link().to_url();
         for bad in [
             format!("rex-rune-link 2\n{url}\n\n"),
@@ -356,6 +423,45 @@ mod tests {
         assert!(a.starts_with(runtime.join("links-v1")));
         let name = a.file_name().unwrap().to_string_lossy().into_owned();
         assert!(name.len() == 16 && !name.contains("home"), "{name}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn forwarding_leaves_untrusted_directories_and_socket_entries_alone() {
+        use std::{
+            fs,
+            os::unix::{fs::PermissionsExt, net::UnixListener},
+        };
+
+        let scratch = crate::app::scratch::Folder::new("link-trust");
+        let runtime = scratch.join("r");
+        let parent = runtime.join("l");
+        let folder = parent.join("s");
+        let window = listen(&folder, Box::new(|_, _| true));
+        assert!(window.is_listening());
+        assert!(forward(&folder, &link(), None));
+        let stale = folder.join("stale.sock");
+        drop(UnixListener::bind(&stale).unwrap());
+
+        for directory in [&runtime, &parent, &folder] {
+            fs::set_permissions(directory, fs::Permissions::from_mode(0o755)).unwrap();
+            assert!(!forward(&folder, &link(), None), "{directory:?}");
+            assert!(stale.exists(), "no cleanup in an untrusted directory");
+            assert_eq!(
+                fs::metadata(directory).unwrap().permissions().mode() & 0o777,
+                0o755
+            );
+            fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+
+        window.unregister();
+        let not_socket = folder.join("file.sock");
+        fs::write(&not_socket, "").unwrap();
+        let symlink = folder.join("link.sock");
+        std::os::unix::fs::symlink(&stale, &symlink).unwrap();
+        assert!(!forward(&folder, &link(), None));
+        assert!(!stale.exists());
+        assert!(not_socket.exists() && symlink.is_symlink());
     }
 
     #[cfg(target_os = "linux")]

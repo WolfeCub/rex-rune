@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- **Connect through this server's Tailscale ([#432](https://github.com/shuv1337/rex-rune/issues/432)).** Settings → Server → Server built-in Tailscale has a **Connect through this server's Tailscale** switch for a Rex server on API 32 or newer while its built-in Tailscale is on. It sends Rex's `outbound` choice at once and keeps the reported tailnet member access, tagged devices included. While it is on for the Rex server on this computer's own socket, Rex Rune reaches its saved `https://` tailnet hosts (MagicDNS names and Tailscale addresses) through that server's local-only `/api/tailnet/dial` route, so no Tailscale app is needed on this computer. TLS stays end to end with the saved name's certificate checked by Rex Rune, and the control, terminal, upload and download connections all take the same path. A host must also be in that server's host list; when it is not, Rex Rune says so instead of quietly going around the server. Rex Rune uses the machine's own network only when the route is unavailable (Tailscale or the switch off, or an older server), and a host named only for one launch with `--endpoint` or `REX_SERVER` never goes through it. Thanks to LstVkng for the request.
+
 ### Fixed
 
 - **The Nix package no longer leaks its library path to desktop applications ([#429](https://github.com/shuv1337/rex-rune/issues/429)).** Ctrl+clicking a link and `rex open` from a Nix-installed Rex Rune now launch `xdg-open` and the browser with the user's own environment on non-NixOS systems such as Linux Mint and Ubuntu. The installed binary carries its runtime libraries in its `DT_RUNPATH` instead of a wrapper that prepends `LD_LIBRARY_PATH` and `PATH`. Thanks to [@RmStorm](https://github.com/RmStorm) for the report.

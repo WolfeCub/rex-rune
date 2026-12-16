@@ -36,6 +36,8 @@ mod program_resume_tests;
 mod downloads_tests;
 #[path = "find_tests.rs"]
 mod find_tests;
+#[path = "first_run_tests.rs"]
+mod first_run_tests;
 #[path = "floating_tests.rs"]
 mod floating_tests;
 #[path = "focus_history_tests.rs"]

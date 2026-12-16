@@ -102,7 +102,9 @@ client, launcher and icons, never the `rex` server.
   [Scope and limits](docs/parity-2026-11/program-resume.md).
 - **Fonts and themes.** 50 built-in chrome palettes, custom TOML, JSON, Ghostty
   and `.itermcolors` themes, and optional **Match system appearance** with
-  separate light and dark choices. Optional terminal themes are declared to the server.
+  separate light and dark choices. A new install matches the system appearance
+  from its first launch; on Linux a desktop that states no light or dark
+  preference gets the light theme. Optional terminal themes are declared to the server.
   Installed fonts have a picker and ordered fallbacks, alongside
   bundled IBM Plex Mono and Symbols Nerd Font, font size and live metrics.
   **Font weight** lists the weights the terminal font has, **Italic** is a

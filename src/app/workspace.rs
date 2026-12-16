@@ -297,6 +297,8 @@ pub struct Workspace {
     pub prompts: super::prompts::PromptStore,
     /// `rex://session` links this window opens; see `session_link.rs`.
     pub links: super::session_link::Links,
+    /// The setup view a first launch shows instead of a connection failure; see `first_run.rs`.
+    pub first_run: super::first_run::FirstRun,
 }
 
 /// Each horizontal strip owns its measurements and scroll position. Compare
@@ -371,6 +373,7 @@ impl Workspace {
         let explicit_endpoint = options.endpoint.as_deref().or(env_endpoint);
         let explicit_launch = explicit_endpoint.is_some()
             || options.session.is_some()
+            || options.block.is_some()
             || options.creates_session()
             || link_index.is_some();
         let local = default_socket_endpoint();
@@ -403,6 +406,13 @@ impl Workspace {
                 shared: None,
             });
         }
+        // Nothing named at launch and nothing chosen yet: the setup view may show.
+        let first_run = super::first_run::FirstRun::new(
+            (settings.fresh_install || settings.only_builtin_local_host())
+                && !explicit_launch
+                && env_endpoint.is_none()
+                && options.session_link.is_none(),
+        );
         let wanted = explicit_endpoint.or(settings.last_host.as_deref());
         let active = link_index
             .or_else(|| wanted.and_then(|e| settings.hosts.iter().position(|h| h.endpoint == e)))
@@ -435,7 +445,7 @@ impl Workspace {
         let chrome = ChromeState::new(&settings, &path, &theme_dirs);
         set_palette(chrome.palette.clone());
         handle.set_color_scheme(native_scheme(
-            settings.match_system_appearance,
+            chrome.native_follows(&settings),
             &chrome.palette,
         ));
         let (term_theme, theme_error) = if chrome.waiting_for_system(&settings)
@@ -583,6 +593,7 @@ impl Workspace {
             downloads: Default::default(),
             prompts: Default::default(),
             links: Default::default(),
+            first_run,
         };
         // A window that opens with its default buttons has no change of theirs to reveal a
         // tab for.
@@ -1045,6 +1056,10 @@ impl Workspace {
         {
             self.forwarded.clear();
             self.bindings.sequence.clear();
+        }
+        if model.connected {
+            // Once connected, a later drop is a failure to show.
+            self.end_first_run();
         }
         self.hosts[index].model = model;
         self.publish_tailnet_relay();
@@ -1857,6 +1872,10 @@ impl Workspace {
             .map(|h| h.endpoint.clone());
         self.settings.sidebar_width = self.sidebar.width();
         self.settings.sidebar_open = self.sidebar.is_open();
+        if !self.settings.only_builtin_local_host() {
+            // A host was added, edited or removed, or something was chosen for it.
+            self.end_first_run();
+        }
         if let Err(error) = self.settings.save_merged(&self.settings_path) {
             self.notify(format!("Preferences not saved: {error:#}"));
         }
@@ -1957,6 +1976,10 @@ impl Workspace {
     }
 
     pub fn send(&mut self, index: usize, command: HostCommand) {
+        if matches!(command, HostCommand::Reconnect) {
+            // Asked to connect: from now on a failure says so.
+            self.end_first_run();
+        }
         if self.hosts[index].connection.commands.send(command).is_err() {
             self.notify("Host worker stopped. Restart Rex to reconnect.");
         }

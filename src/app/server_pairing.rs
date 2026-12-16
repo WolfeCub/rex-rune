@@ -93,13 +93,6 @@ impl Workspace {
         if let Some(host) = self.hosts.get(self.active) {
             let (id, epoch) = (host.id, host.model.connection_epoch);
             self.forget_pairing_link(id, epoch);
-            self.send(
-                self.active,
-                HostCommand::WatchPairing {
-                    epoch,
-                    enabled: false,
-                },
-            );
         }
     }
     pub fn open_server_pairing(&mut self) {
@@ -124,13 +117,6 @@ impl Workspace {
             &[],
         );
         self.send(self.active, HostCommand::OpenPairing { epoch });
-        self.send(
-            self.active,
-            HostCommand::WatchPairing {
-                epoch,
-                enabled: true,
-            },
-        );
     }
     pub fn renew_server_pairing(&mut self) {
         if !self.pairing_sheet_current() {
@@ -344,7 +330,7 @@ fn request_card(
         footnote(
             "Compare this code with the code on the device in your hand. Confirm only if they match.",
         ),
-        row()
+        kit::row_frame(false)
             .gap(8.)
             .child(if busy {
                 kit::unavailable(&confirm_key, "Confirm", "Waiting for Rex")
@@ -399,7 +385,7 @@ pub fn section(s: &Workspace, model: &HostModel, endpoint: &str) -> El {
     let open = pairing
         .and_then(|p| p.open_until.as_deref())
         .and_then(|t| pairing::remaining(t, std::time::SystemTime::now()));
-    let mut rows = vec![kit::fact_inline(
+    let mut status_rows = vec![kit::fact_inline(
         "Pairing window",
         if let Some(left) = open {
             format!(
@@ -418,18 +404,23 @@ pub fn section(s: &Workspace, model: &HostModel, endpoint: &str) -> El {
             "on" => "On",
             _ => "Starting",
         };
-        rows.push(kit::fact_inline("Pairing state", state, None));
+        status_rows.push(kit::fact_inline("Pairing state", state, None));
         if pairing.error.is_some() {
-            rows.push(footnote("Pairing needs attention on the Rex server."));
+            status_rows.push(footnote("Pairing needs attention on the Rex server."));
         }
     }
+    let mut contents = Vec::new();
     if let Some(why) = manage.as_ref().err() {
-        rows.push(kit::unavailable("pair-open", "Pair new device…", why));
-        rows.push(footnote(*why));
+        status_rows.push(kit::row_frame(false).child(kit::unavailable(
+            "pair-open",
+            "Pair new device…",
+            why,
+        )));
+        contents.push(footnote(*why));
     } else {
         let open_target = target.clone();
         let close_target = target.clone();
-        rows.push(
+        status_rows.push(
             kit::row_frame(false)
                 .gap(8.)
                 .child(if busy {
@@ -465,11 +456,12 @@ pub fn section(s: &Workspace, model: &HostModel, endpoint: &str) -> El {
         if let Some(pairing) = pairing
             && let Some(card) = request_card(s, pairing, busy, "page")
         {
-            rows.push(card);
+            contents.push(card);
         }
     }
+    contents.insert(0, card(status_rows));
     if let Some(result) = &model.pairing_result {
-        rows.push(footnote(result.clone()));
+        contents.push(footnote(result.clone()));
     }
     let mut devices = Vec::new();
     if let Some(pairing) = pairing {
@@ -536,8 +528,8 @@ pub fn section(s: &Workspace, model: &HostModel, endpoint: &str) -> El {
     if devices.is_empty() {
         devices.push(footnote("No paired devices reported."));
     }
-    rows.push(card(devices));
-    kit::section("Device pairing", rows)
+    contents.push(card(devices));
+    kit::section("Device pairing", contents)
 }
 
 pub fn dialog(s: &Workspace, sheet: &Sheet, viewport: [f32; 2], px: f32) -> El {
@@ -652,7 +644,7 @@ pub fn dialog(s: &Workspace, sheet: &Sheet, viewport: [f32; 2], px: f32) -> El {
                         stick_bottom: false,
                     }),
                 );
-            } else {
+            } else if !model.pairing_in_flight {
                 body = body.child(footnote(
                     "Pairing is open on another client. Choose New link to show one here.",
                 ));

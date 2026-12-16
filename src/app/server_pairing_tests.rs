@@ -172,6 +172,32 @@ fn closing_sheet_stops_pairing_watch() {
 }
 
 #[test]
+fn closing_sheet_while_open_is_in_flight_never_starts_pairing_watch() {
+    let mut ws = pairing_fixture();
+    let Answer::Reported(process) = &mut ws.hosts[0].model.server_info.process else {
+        panic!("process")
+    };
+    process.pairing.as_mut().unwrap().open_until = None;
+    let sent = capture_host(&mut ws, 0);
+    ws.open_server_pairing();
+    assert!(matches!(
+        sent.try_recv(),
+        Ok(rex_rune::connection::HostCommand::OpenPairing { .. })
+    ));
+    assert!(sent.try_recv().is_err());
+    ws.hosts[0].model.pairing_in_flight = true;
+    ws.panel = None;
+    let Answer::Reported(process) = &mut ws.hosts[0].model.server_info.process else {
+        panic!("process")
+    };
+    process.pairing.as_mut().unwrap().open_until = Some("2099-01-01T00:00:00Z".into());
+    ws.hosts[0].model.pairing_in_flight = false;
+    ws.refresh_server_at(std::time::Instant::now());
+    assert!(ws.pairing_watch.is_none());
+    assert!(sent.try_recv().is_err());
+}
+
+#[test]
 fn remove_confirmation_names_device_host_and_buttons() {
     let _families = rune::text::with_families("Inter", "Inter");
     let mut rt = open(pairing_fixture(), (640., 480.));

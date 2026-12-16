@@ -145,10 +145,12 @@ graphics drivers (OpenGL/EGL or Vulkan), fontconfig and Wayland or X11
 libraries, which every desktop already has; none of those is bundled, so it
 always uses your GPU's driver. The only libraries inside are a fallback copy of
 libxkbcommon, libxkbcommon-x11, libxcb-xkb and libXcursor from Ubuntu 22.04,
-which minimal X11 systems may lack; the AppImage adds their folder to the end of
-`LD_LIBRARY_PATH`, so a directory you already list there comes first, and
-programs Rex Rune starts (a browser for a link, for example) inherit that
-setting too. Its static runtime mounts the image with FUSE 3 (or FUSE 2)
+which minimal X11 systems may lack. The AppImage adds their folder to the end of
+`LD_LIBRARY_PATH`, so a directory you already list there comes first. The
+system's dynamic linker reads `LD_LIBRARY_PATH` before its library cache
+(`ld.so.cache`), so Rex Rune uses these four bundled copies even when your
+system has its own, and programs Rex Rune starts (a browser for a link, for
+example) inherit the setting too. Its static runtime mounts the image with FUSE 3 (or FUSE 2)
 through the system's `fusermount3` (or `fusermount`) and needs no libfuse
 package; without FUSE, use `--appimage-extract-and-run` below.
 

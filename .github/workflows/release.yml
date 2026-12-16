@@ -232,7 +232,7 @@ jobs:
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           grep -qx 'VERSION_ID="22.04"' /etc/os-release
-          ldd --version | head -n 1 | grep -q ' 2\.35$'
+          test "$(getconf GNU_LIBC_VERSION)" = "glibc 2.35"
           python3 -c 'import sys, tomllib; print(sys.version)'
           rustc --version
           zig version
@@ -263,7 +263,7 @@ jobs:
           cd "$RUNNER_TEMP/appimage-check"
           "$appimage" --appimage-extract > /dev/null
           root="$PWD/squashfs-root"
-          test "$(cd "$root" && find . -name '*.so*' | sort | tr '\n' ' ')" = './usr/lib/libXcursor.so.1 ./usr/lib/libxcb-xkb.so.1 ./usr/lib/libxkbcommon-x11.so.0 ./usr/lib/libxkbcommon.so.0 '
+          test "$(cd "$root" && find . -name '*.so*' | LC_ALL=C sort | tr '\n' ' ')" = './usr/lib/libXcursor.so.1 ./usr/lib/libxcb-xkb.so.1 ./usr/lib/libxkbcommon-x11.so.0 ./usr/lib/libxkbcommon.so.0 '
           python3 "$GITHUB_WORKSPACE/scripts/elf_floor.py" --max-glibc 2.35 "$root/usr/bin/rex-rune" "$root"/usr/lib/*.so*
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -332,7 +332,7 @@ jobs:
           # only libraries bundled, and the host's graphics, windowing, font and C libraries are used.
           # shellcheck disable=SC2016 # the line itself, unexpanded
           grep -qxF 'export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}$here/usr/lib"' "$root/AppRun"
-          test "$(cd "$root" && find . -name '*.so*' | sort | tr '\n' ' ')" = './usr/lib/libXcursor.so.1 ./usr/lib/libxcb-xkb.so.1 ./usr/lib/libxkbcommon-x11.so.0 ./usr/lib/libxkbcommon.so.0 '
+          test "$(cd "$root" && find . -name '*.so*' | LC_ALL=C sort | tr '\n' ' ')" = './usr/lib/libXcursor.so.1 ./usr/lib/libxcb-xkb.so.1 ./usr/lib/libxkbcommon-x11.so.0 ./usr/lib/libxkbcommon.so.0 '
           for name in libxkbcommon libxcb libXcursor; do
             cmp "$GITHUB_WORKSPACE/packaging/appimage/LICENSE-$name" "$root/usr/share/doc/rex-rune/licenses/$name-copyright"
           done

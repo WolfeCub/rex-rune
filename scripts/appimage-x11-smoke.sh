@@ -5,7 +5,8 @@
 # ubuntu:22.04 with only Xvfb, xauth, x11-utils, Mesa's software GL and fontconfig, and no
 # network), as a user other than root:
 #     sh scripts/appimage-x11-smoke.sh path/to/rex-rune-X.Y.Z-ARCH.AppImage
-# Fails if xkbcommon is installed (the image would then not test the AppImage's own copy),
+# Fails if xkbcommon or Xcursor is installed (the image would then not test the AppImage's own
+# copies),
 # if the client exits or reports a missing library, or if no window appears within
 # REX_SMOKE_TIMEOUT seconds (default 15). Prints the client's output on failure.
 # Everything it writes is under a temporary folder it removes. No Rex server is involved:
@@ -19,9 +20,9 @@ if [ "$(id -u)" = 0 ]; then
     echo 'Run the smoke test as a user other than root' >&2
     exit 1
 fi
-for package in libxkbcommon0 libxkbcommon-x11-0 libxcb-xkb1; do
+for package in libxkbcommon0 libxkbcommon-x11-0 libxcb-xkb1 libxcursor1; do
     if dpkg -s "$package" > /dev/null 2>&1; then
-        echo "$package is installed: the AppImage's fallback copy would not be tested" >&2
+        echo "$package is installed: the AppImage's fallback copy of it would not be tested" >&2
         exit 1
     fi
 done
@@ -68,6 +69,7 @@ exit "$status"
 EOF
 
 status=0
+: > "$work/client.log"
 xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp' \
     sh "$work/inside.sh" "$work/client.log" "$timeout" "$appimage" || status=$?
 if grep -E -i 'could not be loaded|cannot open shared object|error while loading shared libraries|undefined symbol|GLIBC_[0-9.]+. not found' "$work/client.log" > /dev/null; then

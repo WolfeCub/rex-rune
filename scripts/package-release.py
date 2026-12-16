@@ -185,10 +185,12 @@ def package_rpm(tree, dist, version, arch, epoch):
 
 APPRUN = """#!/bin/sh
 # Rex Rune's AppImage entry point. The client uses the host's C library and loads the host's
-# graphics, windowing, font and keyboard libraries itself. usr/lib holds only a fallback copy
-# of the xkbcommon and Xcursor libraries that minimal X11 systems lack; it goes after any
-# directory LD_LIBRARY_PATH already names. The AppDir is found from this script, never from
-# an inherited APPDIR.
+# graphics, windowing, font and keyboard libraries itself. usr/lib holds only a copy of the
+# xkbcommon and Xcursor libraries that minimal X11 systems lack. It goes after any directory
+# LD_LIBRARY_PATH already names, but the dynamic linker reads LD_LIBRARY_PATH before the
+# system's library cache, so these four copies are used even where the host has its own, and
+# processes the client starts inherit the variable. The AppDir is found from this script,
+# never from an inherited APPDIR.
 here=$(dirname -- "$(readlink -f -- "$0")")
 export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}$here/usr/lib"
 exec "$here/usr/bin/rex-rune" "$@"

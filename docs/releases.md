@@ -1,6 +1,6 @@
 # Publishing a binary release
 
-`.github/workflows/release.yml` builds natively on Ubuntu 24.04 for x86-64 and ARM64. Both architectures must pass formatting, Clippy, application tests, SDK tests, packaging and install/uninstall checks before publication. The toolchains come from `mise.toml`. No client auto-update code is included in the signed-release pipeline.
+`.github/workflows/release.yml` builds natively on Ubuntu 24.04 for x86-64 and ARM64, except the AppImages, which it builds in an Ubuntu 22.04 container on the same runners (see [AppImages](#appimages)). Both architectures must pass formatting, Clippy, application tests, SDK tests, packaging and install/uninstall checks before publication. The toolchains come from `mise.toml`. No client auto-update code is included in the signed-release pipeline.
 
 ## Release sequence
 
@@ -275,7 +275,7 @@ The `appimage` job checks the built image's libraries and glibc floor again afte
 
 For the offline alternative in plan question 6 (key custody), keep building, attesting and generating metadata in CI, but sign offline and publish manually as below. This PR does not automate an offline handoff. With CI signing secrets absent, a tag run saves `unsigned-release-metadata` and then fails closed at signing. Never publish unsigned files while waiting for signatures, and never use a manual test run's throwaway signatures for a release.
 
-1. Select the **tag-push** run for the exact candidate tag/commit. Check that both builds, `release-tools`, and `attest` succeeded, and that `publish` saved unsigned metadata. Ensure the run has finished or been cancelled before taking over so it cannot publish independently. In a clean checkout of that reviewed tag, download its artifacts into an empty `dist/` (replace `RUN_ID`):
+1. Select the **tag-push** run for the exact candidate tag/commit. Check that both builds, both `appimage` and `appimage-smoke` jobs, `release-tools`, and `attest` succeeded, and that `publish` saved unsigned metadata. Ensure the run has finished or been cancelled before taking over so it cannot publish independently. In a clean checkout of that reviewed tag, download its artifacts into an empty `dist/` (replace `RUN_ID`):
 
    ```sh
    repo=shuv1337/rex-rune
@@ -287,6 +287,8 @@ For the offline alternative in plan question 6 (key custody), keep building, att
    mkdir dist
    gh run download "$run_id" --repo "$repo" --name linux-x86_64 --dir dist
    gh run download "$run_id" --repo "$repo" --name linux-aarch64 --dir dist
+   gh run download "$run_id" --repo "$repo" --name appimage-x86_64 --dir dist
+   gh run download "$run_id" --repo "$repo" --name appimage-aarch64 --dir dist
    gh run download "$run_id" --repo "$repo" --name linux-pacman --dir dist
    gh run download "$run_id" --repo "$repo" --name unsigned-release-metadata --dir dist
    (cd dist && sha256sum -c SHA256SUMS)

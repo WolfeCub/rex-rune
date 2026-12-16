@@ -147,9 +147,7 @@ impl Workspace {
         } else {
             None
         };
-        let Some(previous) = self.panel.as_ref().map(|p| p.pairing_watch) else {
-            return (false, None);
-        };
+        let previous = self.pairing_watch;
         if previous != watch {
             if let Some((id, epoch)) = previous
                 && let Some(index) = self.hosts.iter().position(|h| h.id == id)
@@ -173,8 +171,8 @@ impl Workspace {
                     },
                 );
             }
+            self.pairing_watch = watch;
             if let Some(panel) = self.panel.as_mut() {
-                panel.pairing_watch = watch;
                 panel.server_refresh = None;
             }
         }
@@ -407,9 +405,9 @@ pub fn section(s: &Workspace) -> El {
     let info = &model.server_info;
     let current = summary(s);
     let p_missing = absent(&info.process, model.connected);
+    let pairing = super::server_pairing::section(s, model, &saved.endpoint);
     let tailscale =
         super::server_tailscale::section(s, model, &saved.label, &saved.endpoint, p_missing);
-    let pairing = super::server_pairing::section(s, model, &saved.endpoint);
     let build = info.build.reported();
     let process = info.process.reported();
     let b_missing = absent(&info.build, model.connected);

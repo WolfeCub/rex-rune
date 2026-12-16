@@ -217,3 +217,12 @@ fn finder_penalty_counts_both_orientations_scaled_and_at_edges() {
     assert_eq!(finder_penalty(&bits("000000001100111111001100000000")), 80);
     assert_eq!(finder_penalty(&bits("00001011010000")), 0);
 }
+
+#[test]
+fn symbol_redacts_debug_and_clears_modules() {
+    let mut symbol = encode(b"rex://pair?secret").unwrap();
+    assert!(symbol.modules.iter().any(|dark| *dark));
+    assert_eq!(format!("{symbol:?}"), "Symbol(<redacted>)");
+    symbol.clear();
+    assert!(symbol.modules.iter().all(|dark| !*dark));
+}

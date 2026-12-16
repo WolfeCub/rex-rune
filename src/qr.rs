@@ -3,12 +3,25 @@
 use std::fmt;
 
 /// A square symbol, in row-major order. Coordinates exclude the quiet zone.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Symbol {
     size: usize,
     modules: Vec<bool>,
 }
+impl fmt::Debug for Symbol {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Symbol(<redacted>)")
+    }
+}
+impl Drop for Symbol {
+    fn drop(&mut self) {
+        self.clear();
+    }
+}
 impl Symbol {
+    fn clear(&mut self) {
+        self.modules.fill(false);
+    }
     pub fn size(&self) -> usize {
         self.size
     }

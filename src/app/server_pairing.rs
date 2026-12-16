@@ -78,12 +78,11 @@ pub fn available(model: &HostModel, endpoint: &str) -> Result<(), &'static str> 
     Ok(())
 }
 impl Workspace {
-    fn pairing_sheet_current(&self) -> bool {
+    pub(super) fn pairing_sheet_current(&self) -> bool {
         match self.panel.as_ref().map(|p| &p.kind) {
-            Some(PanelKind::PairingSheet(sheet)) => self
-                .hosts
-                .get(self.active)
-                .is_some_and(|h| h.id == sheet.host && h.model.connection_epoch == sheet.epoch),
+            Some(PanelKind::PairingSheet(sheet)) => self.hosts.get(self.active).is_some_and(|h| {
+                h.id == sheet.host && h.model.connection_epoch == sheet.epoch && h.model.connected
+            }),
             _ => true,
         }
     }
@@ -146,6 +145,11 @@ impl Workspace {
         {
             return;
         }
+        if let Some(panel) = &mut self.panel
+            && let PanelKind::PairingSheet(sheet) = &mut panel.kind
+        {
+            sheet.show_link = false;
+        }
         self.send(self.active, HostCommand::OpenPairing { epoch });
     }
     pub fn close_server_pairing(&mut self) {
@@ -185,6 +189,9 @@ impl Workspace {
         else {
             return;
         };
+        if confirm && !pairing::valid_code(&request.code) {
+            return;
+        }
         let (epoch, device_id) = (host.model.connection_epoch, request.device_id.clone());
         self.send(
             self.active,
@@ -204,6 +211,8 @@ impl Workspace {
             return;
         };
         if available(&host.model, &saved.endpoint).is_err()
+            || host.model.pairing_in_flight
+            || !pairing::valid_id(&device_id)
             || !host
                 .model
                 .server_info
@@ -214,13 +223,37 @@ impl Workspace {
         {
             return;
         }
+        let device = host
+            .model
+            .server_info
+            .process
+            .reported()
+            .and_then(|p| p.pairing.as_ref())
+            .and_then(|p| p.devices.iter().find(|d| d.id == device_id))
+            .expect("checked device");
+        let name = device
+            .name
+            .as_deref()
+            .map(rex_rune::connection::tailscale::display)
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| "Unnamed device".into());
+        let short = &device_id[..16];
+        let host_label = rex_rune::connection::tailscale::display(&saved.label);
+        let description = format!(
+            "Remove {name} ({short}…) from {host_label}? It will need to pair again to connect."
+        );
         let target = RemoveTarget {
             host: host.id,
             epoch: host.model.connection_epoch,
             endpoint: saved.endpoint.clone(),
             device_id,
         };
-        self.confirm("Remove paired device?", REMOVE, serde_json::json!({}), "Remove this device from the server's paired devices? It will need to pair again to connect.");
+        self.confirm(
+            "Remove paired device?",
+            REMOVE,
+            serde_json::json!({}),
+            &description,
+        );
         self.panel.as_mut().unwrap().pairing_remove = Some(target);
     }
     pub(super) fn confirm_remove_pairing(&mut self, target: RemoveTarget) {
@@ -235,6 +268,7 @@ impl Workspace {
             || host.model.connection_epoch != target.epoch
             || saved.endpoint != target.endpoint
             || available(&host.model, &saved.endpoint).is_err()
+            || host.model.pairing_in_flight
             || !host
                 .model
                 .server_info
@@ -279,7 +313,12 @@ impl Workspace {
     }
 }
 
-fn request_card(s: &Workspace, pairing: &rexrs::api::server::Pairing, busy: bool) -> Option<El> {
+fn request_card(
+    s: &Workspace,
+    pairing: &rexrs::api::server::Pairing,
+    busy: bool,
+    scope: &str,
+) -> Option<El> {
     let request = pairing.request.as_ref()?;
     let target = PairTarget::active(s)?;
     let confirm_target = target.clone();
@@ -291,7 +330,10 @@ fn request_card(s: &Workspace, pairing: &rexrs::api::server::Pairing, busy: bool
         .map(rex_rune::connection::tailscale::display)
         .filter(|n| !n.is_empty())
         .unwrap_or_else(|| "Unnamed device".into());
-    let code = if request.code.len() == 6 && request.code.bytes().all(|b| b.is_ascii_digit()) {
+    let valid = pairing::valid_code(&request.code);
+    let confirm_key = format!("{scope}-pair-confirm");
+    let reject_key = format!("{scope}-pair-reject");
+    let code = if valid {
         format!("{} {}", &request.code[..3], &request.code[3..])
     } else {
         "Code unavailable".into()
@@ -305,9 +347,11 @@ fn request_card(s: &Workspace, pairing: &rexrs::api::server::Pairing, busy: bool
         row()
             .gap(8.)
             .child(if busy {
-                kit::unavailable("pair-confirm", "Confirm", "Waiting for Rex")
+                kit::unavailable(&confirm_key, "Confirm", "Waiting for Rex")
+            } else if !valid {
+                kit::unavailable(&confirm_key, "Confirm", "Verification code unavailable")
             } else {
-                button("pair-confirm", "Confirm", Pill::Primary, move |s, _| {
+                button(&confirm_key, "Confirm", Pill::Primary, move |s, _| {
                     if confirm_target.matches(s)
                         && s.hosts[s.active]
                             .model
@@ -323,9 +367,9 @@ fn request_card(s: &Workspace, pairing: &rexrs::api::server::Pairing, busy: bool
                 })
             })
             .child(if busy {
-                kit::unavailable("pair-reject", "Reject", "Waiting for Rex")
+                kit::unavailable(&reject_key, "Reject", "Waiting for Rex")
             } else {
-                button("pair-reject", "Reject", Pill::Danger, move |s, _| {
+                button(&reject_key, "Reject", Pill::Danger, move |s, _| {
                     if target.matches(s)
                         && s.hosts[s.active]
                             .model
@@ -386,7 +430,7 @@ pub fn section(s: &Workspace, model: &HostModel, endpoint: &str) -> El {
         let open_target = target.clone();
         let close_target = target.clone();
         rows.push(
-            row()
+            kit::row_frame(false)
                 .gap(8.)
                 .child(if busy {
                     kit::unavailable("pair-open", "Pair new device…", "Waiting for Rex")
@@ -419,7 +463,7 @@ pub fn section(s: &Workspace, model: &HostModel, endpoint: &str) -> El {
                 })),
         );
         if let Some(pairing) = pairing
-            && let Some(card) = request_card(s, pairing, busy)
+            && let Some(card) = request_card(s, pairing, busy, "page")
         {
             rows.push(card);
         }
@@ -429,14 +473,14 @@ pub fn section(s: &Workspace, model: &HostModel, endpoint: &str) -> El {
     }
     let mut devices = Vec::new();
     if let Some(pairing) = pairing {
-        for device in &pairing.devices {
+        for (idx, device) in pairing.devices.iter().enumerate() {
             let name = device
                 .name
                 .as_deref()
                 .map(rex_rune::connection::tailscale::display)
                 .filter(|n| !n.is_empty())
                 .unwrap_or_else(|| "Unnamed device".into());
-            let short = if device.id.starts_with("nodekey:") && device.id.len() >= 16 {
+            let short = if pairing::valid_id(&device.id) {
                 format!("{}…", device.id.chars().take(16).collect::<String>())
             } else {
                 "Unknown ID".into()
@@ -474,12 +518,17 @@ pub fn section(s: &Workspace, model: &HostModel, endpoint: &str) -> El {
             devices.push(kit::fact_inline(
                 "Paired device",
                 label,
-                manage.is_ok().then(|| {
-                    button("pair-remove", "Remove…", Pill::Danger, move |s, _| {
-                        if remove_target.matches(s) {
-                            s.ask_remove_pairing(id.clone());
-                        }
-                    })
+                (manage.is_ok() && !busy && pairing::valid_id(&device.id)).then(|| {
+                    button(
+                        &format!("pair-remove:{idx}"),
+                        "Remove…",
+                        Pill::Danger,
+                        move |s, _| {
+                            if remove_target.matches(s) {
+                                s.ask_remove_pairing(id.clone());
+                            }
+                        },
+                    )
                 }),
             ));
         }
@@ -487,15 +536,17 @@ pub fn section(s: &Workspace, model: &HostModel, endpoint: &str) -> El {
     if devices.is_empty() {
         devices.push(footnote("No paired devices reported."));
     }
-    rows.push(kit::section("Paired devices", [card(devices)]));
-    kit::section("Device pairing", [card(rows)])
+    rows.push(card(devices));
+    kit::section("Device pairing", rows)
 }
 
 pub fn dialog(s: &Workspace, sheet: &Sheet, viewport: [f32; 2], px: f32) -> El {
     let model = s
         .hosts
         .get(s.active)
-        .filter(|h| h.id == sheet.host && h.model.connection_epoch == sheet.epoch)
+        .filter(|h| {
+            h.id == sheet.host && h.model.connection_epoch == sheet.epoch && h.model.connected
+        })
         .map(|h| &h.model);
     let mut body = col()
         .w(520f32.min(viewport[0] * 0.9))
@@ -516,8 +567,9 @@ pub fn dialog(s: &Workspace, sheet: &Sheet, viewport: [f32; 2], px: f32) -> El {
             .and_then(|p| p.open_until.as_deref())
             .and_then(|t| pairing::remaining(t, std::time::SystemTime::now()));
         if model.pairing_in_flight {
-            body = body.child(footnote("Opening pairing window…"));
-        } else if let Some(left) = left {
+            body = body.child(footnote("Waiting for Rex to update pairing…"));
+        }
+        if let Some(left) = left {
             body = body.child(footnote(format!(
                 "Window closes in {}:{:02}",
                 left.as_secs() / 60,
@@ -560,7 +612,23 @@ pub fn dialog(s: &Workspace, sheet: &Sheet, viewport: [f32; 2], px: f32) -> El {
                     ));
                 }
                 let target = PairTarget::active(s).expect("pairing sheet host");
-                body = body.child(row().gap(8.).child(button("pairing-copy", "Copy pairing link", Pill::Neutral, move |s, tx| {
+                if model.pairing_in_flight {
+                    body = body.child(
+                        row()
+                            .gap(8.)
+                            .child(kit::unavailable(
+                                "pairing-copy",
+                                "Copy pairing link",
+                                "Waiting for Rex",
+                            ))
+                            .child(kit::unavailable(
+                                "pairing-show",
+                                "Show link",
+                                "Waiting for Rex",
+                            )),
+                    );
+                } else {
+                    body = body.child(row().gap(8.).child(button("pairing-copy", "Copy pairing link", Pill::Neutral, move |s, tx| {
                     let link = s.hosts.get(s.active).filter(|h| target.matches(s) && h.model.connected)
                         .filter(|h| h.model.server_info.process.reported().and_then(|p| p.pairing.as_ref()).and_then(|p| p.open_until.as_deref())
                             .and_then(|t| pairing::remaining(t, std::time::SystemTime::now())).is_some())
@@ -570,12 +638,14 @@ pub fn dialog(s: &Workspace, sheet: &Sheet, viewport: [f32; 2], px: f32) -> El {
                         if let Some(text) = text { tx.copy(text); s.inform("Copied pairing link. It grants a pairing request until the window closes."); }
                     }
                 })).child(button("pairing-show", if sheet.show_link { "Hide link" } else { "Show link" }, Pill::Neutral, |s, _| s.toggle_pairing_link())));
+                }
                 body = body.child(
                     kit::value(if sheet.show_link {
                         link.with_bytes(|b| String::from_utf8_lossy(b).into_owned())
                     } else {
                         "Pairing link hidden".into()
                     })
+                    .w_full()
                     .wrap_anywhere()
                     .max_h(48.)
                     .scroll(rune::ScrollSpec {
@@ -588,7 +658,7 @@ pub fn dialog(s: &Workspace, sheet: &Sheet, viewport: [f32; 2], px: f32) -> El {
                 ));
             }
             if let Some(pairing) = pairing
-                && let Some(card) = request_card(s, pairing, model.pairing_in_flight)
+                && let Some(card) = request_card(s, pairing, model.pairing_in_flight, "sheet")
             {
                 body = body.child(card);
             }
@@ -597,28 +667,31 @@ pub fn dialog(s: &Workspace, sheet: &Sheet, viewport: [f32; 2], px: f32) -> El {
             body = body.child(
                 row()
                     .gap(8.)
-                    .child(button(
-                        "pairing-new",
-                        "New link",
-                        Pill::Neutral,
-                        move |s, _| {
+                    .child(if model.pairing_in_flight {
+                        kit::unavailable("pairing-new", "New link", "Waiting for Rex")
+                    } else {
+                        button("pairing-new", "New link", Pill::Neutral, move |s, _| {
                             if new_target.matches(s) {
                                 s.renew_server_pairing();
                             }
-                        },
-                    ))
-                    .child(button(
-                        "pairing-close",
-                        "Close pairing window",
-                        Pill::Neutral,
-                        move |s, _| {
-                            if target.matches(s) {
-                                s.close_server_pairing();
-                            }
-                        },
-                    )),
+                        })
+                    })
+                    .child(if model.pairing_in_flight {
+                        kit::unavailable("pairing-close", "Close pairing window", "Waiting for Rex")
+                    } else {
+                        button(
+                            "pairing-close",
+                            "Close pairing window",
+                            Pill::Neutral,
+                            move |s, _| {
+                                if target.matches(s) {
+                                    s.close_server_pairing();
+                                }
+                            },
+                        )
+                    }),
             );
-        } else {
+        } else if !model.pairing_in_flight {
             body = body.child(footnote(
                 model
                     .pairing_result

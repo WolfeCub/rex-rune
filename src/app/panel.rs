@@ -585,7 +585,6 @@ pub struct Panel {
     /// Activity-only local redraw deadline, discarded with the popup.
     pub activity_refresh: Option<std::time::Instant>,
     pub server_refresh: Option<std::time::Instant>,
-    pub pairing_watch: Option<(super::workspace::HostId, u64)>,
     pub stop_server: Option<super::server_page::StopTarget>,
     pub pairing_remove: Option<super::server_pairing::RemoveTarget>,
     /// The built-in Tailscale change a confirmation was opened for.
@@ -647,7 +646,6 @@ impl Panel {
             reveal: false,
             activity_refresh: None,
             server_refresh: None,
-            pairing_watch: None,
             stop_server: None,
             pairing_remove: None,
             tailscale: None,

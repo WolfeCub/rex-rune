@@ -4103,19 +4103,6 @@ async fn run_host(
                             HostCommand::ConfirmPairing { epoch, device_id } => Some((*epoch, pairing::Action::Confirm(device_id.clone()))),
                             HostCommand::RejectPairing { epoch, device_id } => Some((*epoch, pairing::Action::Reject(device_id.clone()))),
                             HostCommand::RemovePairedDevice { epoch, device_id } => Some((*epoch, pairing::Action::Remove(device_id.clone()))),
-                            HostCommand::WatchPairing { epoch, enabled } => {
-                                if *epoch == shared.model.lock().expect("host model").connection_epoch {
-                                    pairing_change.watch(*enabled);
-                                }
-                                continue;
-                            }
-                            HostCommand::ForgetPairingLink { epoch } => {
-                                let live_epoch = shared.model.lock().expect("host model").connection_epoch;
-                                if *epoch == live_epoch {
-                                    pairing_change.forget(shared);
-                                }
-                                continue;
-                            }
                             _ => None,
                         };
                         if let Some((epoch, action)) = pairing {

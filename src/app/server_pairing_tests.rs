@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::panel::Panel;
 use crate::app::server_pairing;
 
 fn pairing_fixture() -> Workspace {
@@ -45,9 +46,9 @@ fn pairing_page_and_sheet_render_at_both_viewports_without_token_text() {
     for size in [(1024., 700.), (640., 480.)] {
         let mut rt = open(pairing_fixture(), size);
         assert!(has(&rt, "pair-open"));
-        assert!(has(&rt, "pair-confirm"));
-        assert!(has(&rt, "pair-reject"));
-        assert!(has(&rt, "pair-remove"));
+        assert!(has(&rt, "page-pair-confirm"));
+        assert!(has(&rt, "page-pair-reject"));
+        assert!(has(&rt, "pair-remove:0"));
         assert!(page_text(&rt).contains("123 456"));
         assert!(!page_text(&rt).contains("\u{1b}"));
         rt.update(|s, _| {
@@ -97,4 +98,122 @@ fn removing_a_device_rechecks_epoch_and_endpoint() {
         sent.try_recv(),
         Ok(rex_rune::connection::HostCommand::RemovePairedDevice { .. })
     ));
+}
+
+#[test]
+fn invalid_code_cannot_be_confirmed_but_can_be_rejected() {
+    let mut ws = pairing_fixture();
+    let Answer::Reported(process) = &mut ws.hosts[0].model.server_info.process else {
+        panic!("process")
+    };
+    process
+        .pairing
+        .as_mut()
+        .unwrap()
+        .request
+        .as_mut()
+        .unwrap()
+        .code = "12 456".into();
+    let sent = capture_host(&mut ws, 0);
+    ws.answer_server_pairing(true);
+    assert!(sent.try_recv().is_err());
+    ws.answer_server_pairing(false);
+    assert!(matches!(
+        sent.try_recv(),
+        Ok(rex_rune::connection::HostCommand::RejectPairing { .. })
+    ));
+}
+
+#[test]
+fn new_link_hides_previous_reveal_and_disconnect_invalidates_sheet() {
+    let mut ws = pairing_fixture();
+    ws.panel = Some(Panel::new(
+        PanelKind::PairingSheet(server_pairing::Sheet {
+            host: ws.hosts[0].id,
+            epoch: ws.hosts[0].model.connection_epoch,
+            show_link: true,
+        }),
+        "Pair new device",
+        &[],
+    ));
+    ws.renew_server_pairing();
+    assert!(
+        !matches!(&ws.panel.as_ref().unwrap().kind, PanelKind::PairingSheet(sheet) if sheet.show_link)
+    );
+    ws.hosts[0].model.connected = false;
+    assert!(!ws.pairing_sheet_current());
+}
+
+#[test]
+fn closing_sheet_stops_pairing_watch() {
+    let mut ws = pairing_fixture();
+    let sent = capture_host(&mut ws, 0);
+    ws.panel = Some(Panel::new(
+        PanelKind::PairingSheet(server_pairing::Sheet {
+            host: ws.hosts[0].id,
+            epoch: ws.hosts[0].model.connection_epoch,
+            show_link: false,
+        }),
+        "Pair new device",
+        &[],
+    ));
+    let now = std::time::Instant::now();
+    ws.refresh_server_at(now);
+    assert!(matches!(
+        sent.try_recv(),
+        Ok(rex_rune::connection::HostCommand::WatchPairing { enabled: true, .. })
+    ));
+    ws.panel = None;
+    ws.refresh_server_at(now);
+    assert!(matches!(
+        sent.try_recv(),
+        Ok(rex_rune::connection::HostCommand::WatchPairing { enabled: false, .. })
+    ));
+}
+
+#[test]
+fn remove_confirmation_names_device_host_and_buttons() {
+    let _families = rune::text::with_families("Inter", "Inter");
+    let mut rt = open(pairing_fixture(), (640., 480.));
+    let id = format!("nodekey:{}", "b".repeat(64));
+    rt.update(|s, _| s.ask_remove_pairing(id.clone()));
+    settle(&mut rt);
+    let text = rt
+        .elements()
+        .iter()
+        .filter_map(|e| e.text.as_deref())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(text.contains("Tablet"));
+    assert!(text.contains("nodekey:bbbbbbbb"));
+    assert!(text.contains("Cancel"));
+    assert!(text.contains("Remove device"));
+}
+
+#[test]
+fn busy_sheet_keeps_request_visible() {
+    let _families = rune::text::with_families("Inter", "Inter");
+    let mut rt = open(pairing_fixture(), (640., 480.));
+    rt.update(|s, _| {
+        s.hosts[0].model.pairing_in_flight = true;
+        s.open_panel(
+            PanelKind::PairingSheet(server_pairing::Sheet {
+                host: s.hosts[0].id,
+                epoch: s.hosts[0].model.connection_epoch,
+                show_link: false,
+            }),
+            "Pair new device",
+            &[],
+        );
+    });
+    settle(&mut rt);
+    let text = rt
+        .elements()
+        .iter()
+        .filter_map(|e| e.text.as_deref())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(text.contains("Waiting for Rex to update pairing"));
+    assert!(text.contains("123 456"));
+    assert!(!text.contains("Opening pairing window"));
 }

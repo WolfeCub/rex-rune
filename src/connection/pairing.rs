@@ -75,7 +75,10 @@ impl Action {
         }
     }
 }
-fn valid_id(id: &str) -> bool {
+pub fn valid_code(code: &str) -> bool {
+    code.len() == 6 && code.bytes().all(|b| b.is_ascii_digit())
+}
+pub fn valid_id(id: &str) -> bool {
     id.strip_prefix("nodekey:")
         .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
 }
@@ -136,7 +139,10 @@ impl Writer {
                         .reported()
                         .and_then(|p| p.pairing.as_ref())
                         .and_then(|p| p.request.as_ref())
-                        .is_some_and(|r| r.device_id == *id)
+                        .is_some_and(|r| {
+                            r.device_id == *id
+                                && (!matches!(action, Action::Confirm(_)) || valid_code(&r.code))
+                        })
             }
             Action::Remove(id) => {
                 valid_id(id)
@@ -153,11 +159,7 @@ impl Writer {
             _ => true,
         };
         if !allowed || !id_allowed || self.in_flight.is_some() {
-            shared.update(|m| {
-                m.pairing_result = Some(
-                    "Pairing action not sent. Check the current server state and try again.".into(),
-                )
-            });
+            reject_stale_action(shared, epoch);
             return Ok(());
         }
         if matches!(action, Action::Open | Action::Close | Action::Confirm(_)) {
@@ -165,7 +167,6 @@ impl Writer {
         }
         if matches!(action, Action::Open) {
             self.discard_link = false;
-            self.watch = true;
         }
         reads.cancel_status();
         let reply = control
@@ -212,6 +213,7 @@ impl Writer {
         let forbidden = parsed.as_ref().and_then(|v| v["error"]["status"].as_u64()) == Some(403);
         let pairing: Option<server::Pairing> = parsed
             .as_ref()
+            .filter(|v| v["error"].is_null())
             .and_then(|v| serde_json::from_value(v["payload"]["pairing"].clone()).ok());
         let mut link_bytes = parsed
             .as_mut()
@@ -227,7 +229,7 @@ impl Writer {
                 .is_some()
         {
             link_bytes.take().and_then(|mut bytes| {
-                if bytes.starts_with(b"rex://pair?") && bytes.len() <= 4096 {
+                if valid_link(&bytes) {
                     Some(PairingLink::new(bytes))
                 } else {
                     bytes.fill(0);
@@ -336,6 +338,25 @@ impl Writer {
         Ok(())
     }
 }
+fn valid_link(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"rex://pair?")
+        && bytes.len() <= 4096
+        && std::str::from_utf8(bytes).is_ok_and(|link| {
+            !link.chars().any(|c| {
+                c.is_control() || c.is_whitespace()
+                    || matches!(c, '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
+            })
+        })
+}
+fn reject_stale_action(shared: &Shared, epoch: u64) {
+    shared.update(|m| {
+        if epoch == m.connection_epoch {
+            m.pairing_result = Some(
+                "Pairing action not sent. Check the current server state and try again.".into(),
+            );
+        }
+    });
+}
 pub(super) fn clear_link(shared: &Shared) {
     shared.update(|m| {
         if let Some(link) = &m.pairing_link {
@@ -360,6 +381,9 @@ mod tests {
     fn ids_are_strict_and_methods_are_one_shot_shapes() {
         let id = format!("nodekey:{}", "a".repeat(64));
         assert!(valid_id(&id));
+        assert!(valid_code("123456"));
+        assert!(!valid_code("12 456"));
+        assert!(!valid_code("12345é"));
         for bad in ["nodekey:abc", "nodekey:", "nodekey:zz", "other:123"] {
             assert!(!valid_id(bad));
         }
@@ -374,6 +398,43 @@ mod tests {
         assert_eq!(
             Action::Confirm(id.clone()).payload(),
             json!({"device_id":id})
+        );
+    }
+
+    #[test]
+    fn pairing_links_refuse_hidden_or_invalid_text() {
+        assert!(valid_link(b"rex://pair?token=abc"));
+        for bad in [
+            "rex://pair?token=a b",
+            "rex://pair?token=a\n",
+            "rex://pair?token=a\u{200b}b",
+            "rex://pair?token=a\u{202e}b",
+        ] {
+            assert!(!valid_link(bad.as_bytes()));
+        }
+        assert!(!valid_link(b"rex://pair?token=\xff"));
+    }
+
+    #[test]
+    fn old_epoch_refusal_does_not_replace_live_result() {
+        let (wake, _) = flume::bounded(1);
+        let shared = Shared {
+            model: Arc::default(),
+            wake: crate::connection::title_wake::HostWake::new(wake),
+        };
+        shared.update(|m| {
+            m.connection_epoch = 2;
+            m.pairing_result = Some("Current result".into());
+        });
+        reject_stale_action(&shared, 1);
+        assert_eq!(
+            shared.model.lock().unwrap().pairing_result.as_deref(),
+            Some("Current result")
+        );
+        reject_stale_action(&shared, 2);
+        assert_ne!(
+            shared.model.lock().unwrap().pairing_result.as_deref(),
+            Some("Current result")
         );
     }
 

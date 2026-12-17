@@ -384,10 +384,17 @@ pub(super) fn tab_track(s: &Workspace, track: f32, pill: f32) -> El {
             .on_secondary_press(move |s: &mut Workspace, p, _| {
                 s.pin_menu(menu.clone(), (p.x, p.y));
             })
-            .children(
-                (active && translucent)
-                    .then(|| super::theme::see_through(p.surface_active_tab, 8., 1.)),
-            )
+            .children(active.then(|| {
+                // A stale session view can show both a pin and its regular tab
+                // as selected after a transfer. Only the current handle moves.
+                if s.model().selected.as_deref().is_some_and(|session| {
+                    s.shown_pin_index(s.active, session, &pin.window) == Some(index)
+                }) {
+                    tab_rail::selection(s, None)
+                } else {
+                    tab_rail::selection_fill(s, 8.)
+                }
+            }))
             .child(host_glyph(
                 s,
                 format!("pinned-host:{index}"),
@@ -408,11 +415,7 @@ pub(super) fn tab_track(s: &Workspace, track: f32, pill: f32) -> El {
                     .shrink(),
             );
         if active {
-            item = tab_rail::follow_selected(item, None, format!("pinned-tab:{index}"))
-                .border(1., border_strong());
-            if !translucent {
-                item = item.fill(rgb(p.surface_active_tab));
-            }
+            item = tab_rail::follow_selected(item, None, format!("pinned-tab:{index}"));
         } else {
             item = item.hover(tint(0.09));
         }

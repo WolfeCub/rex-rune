@@ -7,7 +7,7 @@ use crate::app::{
 };
 use rex_rune::settings::{
     PaneDensity,
-    interface::{InterfaceConfig, ToolbarBehavior},
+    interface::{AnimationStyle, InterfaceConfig, ToolbarBehavior},
 };
 use serde_json::Value;
 
@@ -514,6 +514,31 @@ fn hidden_gives_the_toolbars_row_to_the_panes() {
     settle(&mut rt);
     assert_eq!(rect(&rt, "pane:block:b")[1], 0.);
     std::fs::remove_file(&rt.state.settings_path).ok();
+}
+
+#[test]
+fn animation_toolbar_respects_reduced_motion_and_leaves_the_grid_still() {
+    let reveal = |style, reduced| {
+        let (mut rt, _host, _sent) = drawn("single", ToolbarBehavior::OnHover);
+        rt.update(|s, _| s.settings.interface.animation = style);
+        rt.set_system_reduced_motion(reduced);
+        let grid = rect(&rt, "grid:block:a");
+        rt.pointer_move(300., 4.);
+        for _ in 0..9 {
+            rt.frame(1. / 60.);
+            assert_eq!(rect(&rt, "grid:block:a"), grid);
+        }
+        let y = rect(&rt, "toolbar-float")[1];
+        settle(&mut rt);
+        assert_eq!(rect(&rt, "toolbar-float")[1], 0.);
+        assert_eq!(rect(&rt, "grid:block:a"), grid);
+        y
+    };
+    let snappy = reveal(AnimationStyle::Snappy, false);
+    let natural = reveal(AnimationStyle::Natural, false);
+    assert!(natural < snappy && snappy < 0., "{natural} {snappy}");
+    assert_eq!(reveal(AnimationStyle::Off, false), 0.);
+    assert_eq!(reveal(AnimationStyle::Natural, true), 0.);
 }
 
 #[test]

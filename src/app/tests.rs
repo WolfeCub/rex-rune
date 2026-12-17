@@ -1889,6 +1889,35 @@ fn zoom_in_a_query_keeps_text_and_small_windows_keep_their_layout_floor() {
     std::fs::remove_file(&rt.state.settings_path).unwrap();
 }
 
+/// A live grid and a window event queue for testing server-driven layout updates.
+fn server_runtime(
+    mut ws: Workspace,
+    block: &str,
+) -> (Runtime<Workspace>, rune::AppHandle<Workspace>) {
+    let (sender, _terminal) = flume::unbounded();
+    pane_verb_tests::framed_terminal(&mut ws, block, &sender, b"shell");
+    let key = ws.term_key(block);
+    ws.hosts[0]
+        .model
+        .terminals
+        .insert(key.1.clone(), ws.terminals[&key].connection.clone());
+    let shared = ws.hosts[0].connection.model.clone();
+    *shared.lock().unwrap() = ws.hosts[0].model.clone();
+    // Window runtimes require a cause for animation. A bare Runtime doesn't.
+    let size = (1024., 700.);
+    let app = rune::App::new(AppSpec {
+        fonts: rune_theme_opencode::FONTS,
+        families: super::fonts::TEST_FAMILIES,
+        on_key: Some(super::input::on_window_key),
+        poll: Some(super::poll),
+        ..AppSpec::new("Rex", size, placeholder, view)
+    })
+    .with_state(ws);
+    let handle = app.handle();
+    let rt = app.headless_runtime(size, Env::new(true, 1.));
+    (rt, handle)
+}
+
 fn runtime_at(ws: Workspace, size: (f32, f32)) -> Runtime<Workspace> {
     headless(ws, size, None)
 }

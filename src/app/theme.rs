@@ -1,7 +1,7 @@
 //! The chrome palette's tokens, the kit pinned to them, shared surfaces (chips, glass,
 //! cards) and the app's icons.
 use rex_rune::chrome_theme::{BUILTINS, PaletteSpec, ResolvedTheme};
-use rex_rune::settings::ChromeTheme;
+use rex_rune::settings::{ChromeTheme, interface::AnimationStyle};
 use rune::{Color, El, Icon, Shadow, Spring, SpringPair, TextStyle, Transition};
 use rune_kit::{Kit, PaletteFocus, PaletteSeed, SwitchLook};
 use std::{
@@ -293,6 +293,7 @@ impl Palette {
 }
 thread_local! {
     static ACTIVE: RefCell<Arc<Palette>> = RefCell::new(MIDNIGHT.clone());
+    static ANIMATION: Cell<AnimationStyle> = const { Cell::new(AnimationStyle::Snappy) };
     static SEE_THROUGH: Cell<bool> = const { Cell::new(false) };
 }
 /// Whether the window's background is drawn translucent (Background opacity), as the view
@@ -475,28 +476,61 @@ pub const CARD_RADIUS: f32 = 12.;
 pub const CARD_HEADER: f32 = 28.;
 pub const TILE_HEADER: f32 = 26.;
 
-/// Springs for chrome: quick and calm.
-pub const SNAPPY: Spring = Spring {
-    duration: 0.22,
-    bounce: 0.0,
-};
-pub const POP: Spring = Spring {
-    duration: 0.26,
-    bounce: 0.08,
-};
+/// Set alongside the palette on each view build. Rune handles Off and desktop reduced
+/// motion for the entire window, including controls with their own springs.
+pub fn set_animation(style: AnimationStyle) {
+    ANIMATION.set(style);
+}
+
+pub fn chrome_motion() -> Spring {
+    match ANIMATION.get() {
+        AnimationStyle::Natural => Spring {
+            duration: 0.30,
+            bounce: 0.,
+        },
+        AnimationStyle::Snappy | AnimationStyle::Off => Spring {
+            duration: 0.22,
+            bounce: 0.,
+        },
+    }
+}
+
+pub fn chrome_pair() -> SpringPair {
+    let spring = chrome_motion();
+    SpringPair::new(spring, spring)
+}
+
+pub fn pop_motion() -> Spring {
+    match ANIMATION.get() {
+        AnimationStyle::Natural => Spring {
+            duration: 0.34,
+            bounce: 0.10,
+        },
+        AnimationStyle::Snappy | AnimationStyle::Off => Spring {
+            duration: 0.26,
+            bounce: 0.08,
+        },
+    }
+}
+
 /// For things that must not move (terminal content). Only `Spring::NONE` lands at once.
 pub const STILL: Spring = Spring::NONE;
 
 /// A sliding highlight's own entrance and exit: none, so one highlight shows even when its
 /// matched partner isn't mounted (Reduce Motion, a row scrolled in).
 pub fn no_presence() -> Transition {
-    Transition::identity().springs(SpringPair::new(STILL, STILL))
+    Transition::none()
+}
+
+/// Reveal controls in place. On dismissal the space is immediately reused by a pane.
+pub fn fade_in() -> Transition {
+    Transition::opacity().springs(SpringPair::new(chrome_motion(), STILL))
 }
 
 /// A popover's entrance from its anchor: a little scale and a fade on a gentle spring.
 pub fn pop_in() -> Transition {
     Transition::scale(0.97).springs(SpringPair::new(
-        POP,
+        pop_motion(),
         Spring {
             duration: 0.18,
             bounce: 0.,

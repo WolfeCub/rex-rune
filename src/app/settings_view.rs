@@ -16,7 +16,7 @@ use super::{
 };
 use rex_rune::settings::{
     NoticePosition, NotificationsConfig, PaneDensity, PaneHeader, TabPosition,
-    interface::{CloseConfirm, InterfaceConfig, ToolbarBehavior, UndoClose},
+    interface::{AnimationStyle, CloseConfirm, InterfaceConfig, ToolbarBehavior, UndoClose},
     workspaces::MAX_WORKSPACES,
 };
 use rune::{El, KeyEvent, PointerButton, ScrollPos, ScrollSpec, Tx, col, el, row, text};
@@ -31,6 +31,12 @@ const PANE_HEADERS: [PaneHeader; 4] = [
     PaneHeader::Always,
     PaneHeader::OnHover,
     PaneHeader::Hidden,
+];
+
+const ANIMATIONS: [AnimationStyle; 3] = [
+    AnimationStyle::Snappy,
+    AnimationStyle::Natural,
+    AnimationStyle::Off,
 ];
 
 const TOOLBARS: [ToolbarBehavior; 3] = [
@@ -403,6 +409,29 @@ fn interface(s: &Workspace) -> El {
                     "Header fading changes only names and available buttons. Fade inactive panes also lays a veil over those panes' terminals, and changes nothing they draw. Activity, progress and exceptions stay at full strength.",
                 ),
             ],
+        ),
+        section(
+            "Animation",
+            [card([setting_wide(
+                "Animation style",
+                "Natural eases in more gradually. Off keeps only brief fades.",
+                segmented_fixed(
+                    "animation-style",
+                    (3. * each).min(row_room(s)),
+                    &[
+                        Segment::new("Snappy"),
+                        Segment::new("Natural"),
+                        Segment::new("Off"),
+                    ],
+                    ANIMATIONS
+                        .iter()
+                        .position(|style| *style == s.settings.interface.animation),
+                    |s, i, _| {
+                        s.settings.interface.animation = ANIMATIONS[i];
+                        s.save();
+                    },
+                ),
+            )])],
         ),
         section(
             "Sidebar and tabs",

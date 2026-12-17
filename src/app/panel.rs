@@ -542,6 +542,8 @@ pub enum PanelKind {
     Discover,
     /// Confirm forgetting a saved host; its server and programs are untouched.
     RemoveHost(usize),
+    /// Confirm a local file or app link a terminal printed, against the pane that printed it.
+    OpenLink(super::terminal_links::PendingLink),
     Confirm {
         method: String,
         payload: Value,
@@ -705,6 +707,7 @@ impl Panel {
             | PanelKind::SshAgents
             | PanelKind::Choice(_)
             | PanelKind::Discover
+            | PanelKind::OpenLink(_)
             | PanelKind::RemoveHost(_)
             | PanelKind::Confirm { .. }
             | PanelKind::StartSsh { .. }

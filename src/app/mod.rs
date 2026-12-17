@@ -41,6 +41,7 @@ mod server_tailscale;
 mod session_link;
 mod sounds;
 mod tailnet_relay;
+mod terminal_links;
 pub use notify::notify_restart_failure;
 mod host_key;
 mod pair_device;

@@ -269,12 +269,7 @@ fn always_keeps_the_toolbar_in_its_row_above_the_panes() {
 
 #[test]
 fn a_lone_panes_header_stays_clear_of_the_top_edge_when_the_toolbar_has_no_row() {
-    const BUTTONS: [&str; 4] = [
-        "pane-split-right",
-        "pane-split-down",
-        "pane-zoom",
-        "pane-close",
-    ];
+    use super::pane_header_tests::BUTTONS;
     for toolbar in [ToolbarBehavior::OnHover, ToolbarBehavior::Hidden] {
         let (mut rt, _host, sent) = drawn("single", toolbar);
         // The default: a lone pane has its header, and here it is the top of the window.

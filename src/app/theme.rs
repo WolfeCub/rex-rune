@@ -888,7 +888,7 @@ icon!(
     r#"path d="M8 4v12""#
 );
 // The pane header's actions: a pane cut in two side by side, cut in two one over the other,
-// grown to its tab's corners, and brought back from them.
+// floated over another pane, grown to its tab's corners, and brought back from them.
 icon!(
     SPLIT_RIGHT,
     "rex-split-right",
@@ -902,20 +902,26 @@ icon!(
     r#"path d="M3 10h14""#
 );
 icon!(
+    FLOAT_PANE,
+    "rex-float-pane",
+    r#"path d="M6.5 12.5h-2a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h7a2 2 0 0 1 2 2v1.5""#,
+    r#"rect x="6.5" y="7.5" width="11" height="8.5" rx="2""#
+);
+icon!(
     ZOOM,
     "rex-zoom",
-    r#"path d="M11.5 4.5h4v4""#,
-    r#"path d="m15.5 4.5-4.25 4.25""#,
-    r#"path d="M8.5 15.5h-4v-4""#,
-    r#"path d="m4.5 15.5 4.25-4.25""#
+    r#"path d="M8.5 4.5h-4v4""#,
+    r#"path d="m4.5 4.5 4.25 4.25""#,
+    r#"path d="M11.5 15.5h4v-4""#,
+    r#"path d="m15.5 15.5-4.25-4.25""#
 );
 icon!(
     RESTORE,
     "rex-restore",
-    r#"path d="M12.25 3.75v4h4""#,
-    r#"path d="m12.25 7.75 4-4""#,
-    r#"path d="M7.75 16.25v-4h-4""#,
-    r#"path d="m7.75 12.25-4 4""#
+    r#"path d="M7.75 3.75v4h-4""#,
+    r#"path d="m7.75 7.75-4-4""#,
+    r#"path d="M12.25 16.25v-4h4""#,
+    r#"path d="m12.25 12.25 4 4""#
 );
 icon!(
     WORKSPACE_GRID,

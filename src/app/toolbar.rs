@@ -5,6 +5,7 @@
 //! Tooltips name each control's shortcut from the effective keymap (`keycaps.rs`), never from a
 //! literal.
 use super::{
+    pane_header::{FULL_BUTTONS, action_width},
     panel::Intent,
     tab_rail,
     theme::*,
@@ -150,7 +151,7 @@ fn over(s: &Workspace, split: bool) -> f32 {
             102.
         }),
         divider.then_some(7.),
-        merged.then_some(super::pane_header::action_width(4)),
+        merged.then_some(action_width(FULL_BUTTONS)),
         (merged && super::title_row::has_strip(s)).then_some(64.),
     ];
     let drawn = parts.iter().flatten();
@@ -225,10 +226,10 @@ pub(super) fn shortfall(s: &Workspace) -> Budget {
         } else {
             GAP
         },
-        // Compact actions remove two pane buttons and the divider. Retry,
+        // Compact actions remove three pane buttons and the divider. Retry,
         // when present, also moves out of the title row.
         title_shortfall: (left
-            - (super::pane_header::action_width(4) - super::pane_header::action_width(2))
+            - (action_width(FULL_BUTTONS) - action_width(2))
             - 7.
             - GAP
             - if s.unified_title && super::title_row::has_strip(s) {

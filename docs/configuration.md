@@ -359,9 +359,12 @@ limits](parity-2026-11/M2.7-pane-fade-focus.md).
 
 A pane header shows its program icon, name and activity. Click **Zoomed** to
 restore the other panes. The focused pane shows Split right, Split down,
-Zoom or Restore, and Close. Hover another header to show its buttons without
-moving the name or terminal. Below 200 pt the header keeps Zoom and Close.
-Split actions remain in the pane menu. Zoom is dimmed when there is only one
+Float pane, Zoom or Restore, and Close. On a floating pane, the same button
+returns the pane to tiles. Float is dimmed on the last tiled pane so other
+panes can return beside it. Hover another header to show its buttons without
+moving the name or terminal. Below 224 pt the header omits the floating
+action. Below 200 pt it keeps Zoom and Close. The pane menu still offers
+split and floating actions. Zoom is dimmed when there is only one
 pane, as is Close in a dedicated header on the last pane of a session.
 The pane menu and Commands still offer Close. The usual **Ask before closing**
 preference applies.

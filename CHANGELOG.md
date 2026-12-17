@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- **Float pane and Return pane to tiles in pane headers ([#431](https://github.com/shuv1337/rex-rune/issues/431)).** Pane headers now include a **Float pane** button between Split down and Zoom, which becomes **Return pane to tiles** on a floating pane. The button stays dimmed on the tab's last tiled pane so floating panes always have a tile to return beside, and headers narrower than 224 pt omit it while keeping it in the pane menu. Held header presses cancel if their target or connection changes before release, and single-pane closes stay bound to the captured connection and tab through confirmation. Thanks to Peter Olofsson ([@petolofsson](https://github.com/petolofsson)) for the implementation.
+
 ### Fixed
 
 - **Windows no longer close after about ten hours on KDE Plasma ([#439](https://github.com/shuv1337/rex-rune/issues/439)).** Rune's screen reader watcher reconnected to the session bus every 30 seconds on desktops whose accessibility bus has no `ScreenReaderEnabled` property, such as KDE Plasma, and could leave each old connection's socket open. After about ten hours the process ran out of file descriptors and its windows closed. The watcher now reads a missing property as no screen reader and keeps one connection, and every connection it does give up is closed for good. Thanks to [@jpenilla](https://github.com/jpenilla) for the report and the investigation.

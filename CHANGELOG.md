@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Fixed
+
+- **Windows no longer close after about ten hours on KDE Plasma ([#439](https://github.com/shuv1337/rex-rune/issues/439)).** Rune's screen reader watcher reconnected to the session bus every 30 seconds on desktops whose accessibility bus has no `ScreenReaderEnabled` property, such as KDE Plasma, and could leave each old connection's socket open. After about ten hours the process ran out of file descriptors and its windows closed. The watcher now reads a missing property as no screen reader and keeps one connection, and every connection it does give up is closed for good. Thanks to [@jpenilla](https://github.com/jpenilla) for the report and the investigation.
+- **Rex Rune ends when its window cannot get a GPU back ([#440](https://github.com/shuv1337/rex-rune/issues/440)).** When the GPU device was lost and recovery gave up, the window disappeared but the process kept running with nothing on screen. The window now closes as it would from its close button, Rex Rune quits as usual, and the process ends with status 1 after logging why. Thanks to [@jpenilla](https://github.com/jpenilla) for the report.
+
 ## 0.22.2 - 2026-12-16
 
 Rex Rune 0.22.2 opens for the first time with a calm setup view, follows the system appearance on a fresh install with the light theme on unconfigured Linux desktops, and reaches saved tailnet hosts through a local Rex server's built-in Tailscale node on API 32 or newer. The Nix package now sets `DT_RUNPATH`, so host browser and link opening work on non-NixOS systems.

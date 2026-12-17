@@ -937,6 +937,9 @@ fn tabs_and_splits_start_the_right_hosts_shell() {
     ws.term_theme = Some(rex_rune::terminal_theme::TerminalTheme::midnight());
     let target = super::panel::PaneTarget {
         host: 1,
+        host_id: ws.hosts[1].id,
+        epoch: ws.hosts[1].model.connection_epoch,
+        window: Some("w".into()),
         session: "b".into(),
         block: "block:1".into(),
         label: "shell".into(),

@@ -974,6 +974,141 @@ fn settle(rt: &mut Runtime<Workspace>) {
     }
 }
 
+#[test]
+fn pane_header_return_cannot_switch_tiles_before_redraw() {
+    let (ws, rx) = tiled_and_floating("block:f");
+    let mut rt = runtime(ws);
+    settle(&mut rt);
+    rx.drain();
+    let [x, y, w, h] = super::pane_verb_tests::rect(&rt, "pane-float:block:f");
+    let (x, y) = (x + w / 2., y + h / 2.);
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    let view = rt.state.hosts[0].model.views.get_mut("s").unwrap();
+    view.windows[0].layers[0] = serde_json::from_value(tiled(&["block:new"])).unwrap();
+    rt.pointer_up(x, y);
+    settle(&mut rt);
+    let sent = requests(&rx);
+    assert!(sent.is_empty(), "{sent:?}");
+    click(&mut rt, "pane-float:block:f");
+    let sent = requests(&rx);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].2["anchor_block_id"], "block:new");
+    std::fs::remove_file(&rt.state.settings_path).ok();
+}
+
+#[test]
+fn pane_header_close_confirmation_requires_the_original_connection_and_tab() {
+    for change in ["reconnect", "offline", "move", "removed", "unchanged"] {
+        let (ws, rx) = floating_workspace(13, vec![tiled(&["block:a", "block:b"])], "block:a");
+        let mut rt = runtime(ws);
+        settle(&mut rt);
+        rx.drain();
+        click(&mut rt, "pane-close:block:a");
+        assert!(rt.state.panel.is_some());
+        assert!(requests(&rx).is_empty());
+        let model = &mut rt.state.hosts[0].model;
+        let windows = &mut model.views.get_mut("s").unwrap().windows;
+        match change {
+            "reconnect" => model.connection_epoch += 1,
+            "offline" => model.connected = false,
+            "move" => windows[0].window_id = Some("different".into()),
+            "removed" => windows[0].layers.clear(),
+            _ => (),
+        }
+        rt.state.submit(&mut tx());
+        if change == "unchanged" {
+            assert!(
+                matches!(rx.try_recv(), Ok(HostCommand::Close { epoch: Some(7), payload, .. })
+                if payload["block_id"] == "block:a" && payload["session_id"] == "s")
+            );
+        }
+        let sent = requests(&rx);
+        assert!(sent.is_empty(), "{change}: {sent:?}");
+        std::fs::remove_file(&rt.state.settings_path).ok();
+    }
+}
+
+#[test]
+fn pane_header_press_cannot_cross_a_reconnect() {
+    for button in super::pane_header_tests::BUTTONS {
+        let (ws, rx) = floating_workspace(13, vec![tiled(&["block:a", "block:b"])], "block:a");
+        let mut rt = runtime(ws);
+        settle(&mut rt);
+        rx.drain();
+        let key = format!("{button}:block:a");
+        let [x, y, w, h] = super::pane_verb_tests::rect(&rt, &key);
+        let (x, y) = (x + w / 2., y + h / 2.);
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.update(|s, _| s.hosts[0].model.connection_epoch += 1);
+        settle(&mut rt);
+        rt.pointer_up(x, y);
+        settle(&mut rt);
+        let sent = requests(&rx);
+        assert!(sent.is_empty(), "{button}: {sent:?}");
+        assert!(rt.state.panel.is_none(), "{button}");
+        std::fs::remove_file(&rt.state.settings_path).ok();
+    }
+}
+
+#[test]
+fn pane_header_floats_its_own_pane_and_returns_beside_a_tile() {
+    let (ws, rx) = floating_workspace(13, vec![tiled(&["block:a", "block:b"])], "block:a");
+    let mut rt = runtime(ws);
+    settle(&mut rt);
+    let [x, y, ..] = super::pane_verb_tests::rect(&rt, "pane-header:block:b");
+    rt.pointer_move(x + 16., y + 14.);
+    settle(&mut rt);
+    rx.drain();
+    click(&mut rt, "pane-float:block:b");
+    let sent = requests(&rx);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0].0, "session.float_block");
+    assert_eq!(sent[0].2["block_id"], "block:b");
+    assert!(focused(&rt).is_none());
+    std::fs::remove_file(&rt.state.settings_path).ok();
+
+    let (ws, rx) = tiled_and_floating("block:f");
+    let mut rt = runtime(ws);
+    settle(&mut rt);
+    rx.drain();
+    click(&mut rt, "pane-float:block:f");
+    let sent = requests(&rx);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0].0, "session.move_block");
+    assert_eq!(sent[0].2["block_id"], "block:f");
+    assert_eq!(sent[0].2["anchor_block_id"], "block:a");
+    assert!(focused(&rt).is_none());
+    std::fs::remove_file(&rt.state.settings_path).ok();
+}
+
+#[test]
+fn pane_header_float_explains_when_unavailable_and_sends_nothing() {
+    for (revision, tiles, reason) in [
+        (
+            12,
+            tiled(&["block:a", "block:b"]),
+            layers::Blocked::OldServer(12),
+        ),
+        (13, tiled(&["block:a"]), layers::Blocked::NoAnchor),
+    ] {
+        let (ws, rx) = floating_workspace(revision, vec![tiles], "block:a");
+        let mut rt = runtime(ws);
+        settle(&mut rt);
+        let button = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("pane-float:block:a"))
+            .unwrap();
+        assert_eq!(button.help, Some(format!("Float pane · {}", reason.hint())));
+        rx.drain();
+        click(&mut rt, "pane-float:block:a");
+        assert!(requests(&rx).is_empty());
+        std::fs::remove_file(&rt.state.settings_path).ok();
+    }
+}
+
 /// Real fonts are process-global: run each capture on its own with `REX_TEST_SNAP_DIR`.
 #[test]
 fn floating_pane_menu_draw() {

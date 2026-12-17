@@ -358,7 +358,7 @@ fn mark() -> El {
         .fill(fill)
         .border(1., outline)
         .inert()
-        .transition(Transition::opacity().springs(SpringPair::new(SNAPPY, POP)))
+        .transition(Transition::opacity().springs(SpringPair::new(chrome_motion(), pop_motion())))
 }
 
 /// What the mark leaves on its row once its time is up: out of flow, empty and inert.

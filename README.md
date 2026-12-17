@@ -145,7 +145,7 @@ client, launcher and icons, never the `rex` server.
   Advanced font settings offer opt-in **Ligatures** for compatible terminal
   fonts while Character spacing is zero.
 - **Layout and interface.** Zoom, independent padding, density, pane outline,
-  header fading, inactive pane fading, focus follows mouse, tab icon count and
+  header fading, inactive pane fading, focus follows mouse, animation style, tab icon count and
   colour, tab fill, toolbar visibility, optional hiding of toolbar buttons, full
   screen, and a Linux borderless window whose Close, Minimize and Maximize
   buttons follow the desktop's button layout and whose corners can be rounded; on macOS the toolbar is the title row

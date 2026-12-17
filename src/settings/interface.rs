@@ -1,6 +1,23 @@
 //! Local chrome preferences; defaults preserve the original toolbar and pane decoration.
 use serde::{Deserialize, Serialize};
 
+/// How the local interface moves. Keep today's timing for older or unknown settings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnimationStyle {
+    Natural,
+    Off,
+    #[default]
+    #[serde(other)]
+    Snappy,
+}
+
+impl AnimationStyle {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// Unknown future modes safely keep the toolbar visible.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -117,6 +134,8 @@ pub struct InterfaceConfig {
     #[serde(skip_serializing_if = "AppIcon::is_default")]
     pub app_icon: AppIcon,
     pub toolbar: ToolbarBehavior,
+    #[serde(skip_serializing_if = "AnimationStyle::is_default")]
+    pub animation: AnimationStyle,
     /// Round the corners of a floating window where Rex draws its own frame (Linux).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub rounded_window_corners: bool,
@@ -219,6 +238,7 @@ impl Default for InterfaceConfig {
         Self {
             app_icon: AppIcon::default(),
             toolbar: ToolbarBehavior::default(),
+            animation: AnimationStyle::default(),
             rounded_window_corners: false,
             hide_toolbar_buttons: false,
             background_opacity: DEFAULT_BACKGROUND_OPACITY,
@@ -288,6 +308,57 @@ mod tests {
     use super::*;
     use crate::settings::Settings;
     use serde_json::json;
+
+    #[test]
+    fn animation_defaults_to_snappy_and_only_saves_overrides() {
+        for value in [
+            json!({}),
+            json!({"animation": "future"}),
+            json!({"animation": "Snappy"}),
+            json!({"animation": "snappy"}),
+        ] {
+            let config: InterfaceConfig = serde_json::from_value(value).unwrap();
+            assert_eq!(config.animation, AnimationStyle::Snappy);
+            assert!(
+                serde_json::to_value(config)
+                    .unwrap()
+                    .get("animation")
+                    .is_none()
+            );
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("workspace.json");
+        for (style, serialized) in [
+            (AnimationStyle::Natural, Some("natural")),
+            (AnimationStyle::Off, Some("off")),
+            (AnimationStyle::Snappy, None),
+        ] {
+            let mut settings = Settings::default();
+            settings.interface.animation = style;
+            settings.save(&path).unwrap();
+            assert_eq!(Settings::load(&path).unwrap().interface, settings.interface);
+            let disk: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert_eq!(
+                disk["interface"].get("animation").and_then(|v| v.as_str()),
+                serialized
+            );
+        }
+        let mut a = Settings::load(&path).unwrap();
+        let mut b = Settings::load(&path).unwrap();
+        a.interface.animation = AnimationStyle::Natural;
+        a.save_merged(&path).unwrap();
+        b.interface.tab_numbers = true;
+        b.save_merged(&path).unwrap();
+        let merged = Settings::load(&path).unwrap();
+        assert_eq!(merged.interface.animation, AnimationStyle::Natural);
+        assert!(merged.interface.tab_numbers);
+        a.interface.animation = AnimationStyle::Snappy;
+        a.save_merged(&path).unwrap();
+        let disk: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert!(disk["interface"].get("animation").is_none());
+    }
 
     #[test]
     fn old_and_unknown_toolbar_settings_keep_the_original_row() {

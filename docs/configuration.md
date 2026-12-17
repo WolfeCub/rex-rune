@@ -82,10 +82,11 @@ Preferences are stored as JSON in `$XDG_CONFIG_HOME/rex-rune/workspace.json`
   Ghostty theme's file name), whether you have picked a
   terminal theme yourself (`terminal_theme_chosen`) and whether this client has
   ever declared one (`terminal_theme_declared`);
-- interface zoom (`ui_scale`), the background opacity
-  (`interface.background_opacity`, 0.0 to 1.0, omitted at the default 1.0, and
-  `interface.background_opacity_cells`, written as `true` only when on; see
-  below), the corner notices appear in (`notice_position`),
+- interface zoom (`ui_scale`), the animation style (`interface.animation`:
+  `"snappy"`, `"natural"` or `"off"`, omitted at the default `"snappy"`), the
+  background opacity (`interface.background_opacity`, 0.0 to 1.0, omitted at the
+  default 1.0, and `interface.background_opacity_cells`, written as `true` only
+  when on; see below), the corner notices appear in (`notice_position`),
   and the prompt cool-down (`prompt_cancel_cooldown`, on by default and omitted
   when on). Set it to `false` or turn off **Prompt cool-down** in Settings →
   Interface → Prompts to skip the 10-second per-host wait after cancelling a
@@ -117,7 +118,7 @@ these pages:
   beside an available Tailscale HTTPS address; [scope and
   evidence](parity-2026-11/M3.3-server-settings.md).
 - **Interface**: chrome theme, zoom, rounded window corners, background
-  opacity, app icon, toolbar visibility, pane density, pane headers, active-pane outline, header fading, sidebar, tab position, tab icon
+  opacity, app icon, toolbar visibility, pane density, pane headers, active-pane outline, header fading, animation style, sidebar, tab position, tab icon
   count, tab fill, close confirmation, download folder and notice corner.
 - **Terminal**: font picker, style, size, Advanced font settings and ordered
   fallbacks, pane padding, theme, cursor, selection, sequence hints, each host's
@@ -246,6 +247,21 @@ symlinks, custom icon names and launches with `--app-id`, `--config` or
 `REX_CONFIG_DIR` are left alone. Some desktops cache icons or use the
 launcher for the taskbar and window switcher. If an update replaces the
 launcher, select the same icon again to reapply it.
+
+**Animation style** in **Settings → Interface → Animation** controls pane zoom,
+restore, sidebar movement, popovers, highlights and the floating toolbar.
+**Snappy** responds quickly. **Natural** eases in more gradually. **Off** stops
+movement and keeps brief fades.
+The desktop's reduced-motion preference takes priority. The pane moves with
+its text, border and controls while the terminal takes its final size once, and
+terminal output appears as soon as it arrives. When you switch tabs within a
+session, the highlight moves between tabs in the toolbar or sidebar, including
+pinned toolbar tabs. Settings and new controls fade in place. Cursor blinking
+has its own setting under **Terminal**.
+
+Settings stores this choice locally as `interface.animation` (`"snappy"`,
+`"natural"` or `"off"`). The default, **Snappy**, is omitted when saving and
+used for missing or unknown values.
 
 **Toolbar visibility** in Interface settings (`interface.toolbar`) offers **Always
 show** (`"always"`, the default and fallback for unknown values), **Show on

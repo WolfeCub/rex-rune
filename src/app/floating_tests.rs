@@ -975,6 +975,42 @@ fn settle(rt: &mut Runtime<Workspace>) {
 }
 
 #[test]
+fn animation_minimize_and_restore_never_leave_a_ghost_grid() {
+    let (ws, _host) = tiled_and_floating("block:f");
+    let (mut rt, handle) = server_runtime(ws, "block:f");
+    let shared = rt.state.hosts[0].connection.model.clone();
+    settle(&mut rt);
+    assert!(has(&rt, "grid:block:f"));
+    for minimized in [true, false] {
+        {
+            let mut model = shared.lock().unwrap();
+            let window = &mut model.views.get_mut("s").unwrap().windows[0];
+            window.layers[1].state = minimized.then(|| "minimized".into());
+            window.focused_block_id = Some(if minimized { "block:a" } else { "block:f" }.into());
+        }
+        handle.update(|s, tx| s.sync_host(s.hosts[0].id, tx));
+        rt.frame(1. / 60.);
+        for key in ["pane:block:f", "grid:block:f"] {
+            assert_eq!(
+                rt.elements().iter().any(|e| e.key.as_deref() == Some(key)),
+                !minimized,
+                "{key}"
+            );
+        }
+        if !minimized {
+            let grid = rt
+                .elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some("grid:block:f"))
+                .unwrap();
+            assert_eq!((grid.opacity, grid.scale), (1., 1.));
+        }
+        settle(&mut rt);
+        assert_eq!(has(&rt, "grid:block:f"), !minimized);
+    }
+}
+
+#[test]
 fn pane_header_return_cannot_switch_tiles_before_redraw() {
     let (ws, rx) = tiled_and_floating("block:f");
     let mut rt = runtime(ws);

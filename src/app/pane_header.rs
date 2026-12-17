@@ -19,7 +19,7 @@ use rex_rune::{
     settings::{PaneDensity, PaneHeader},
 };
 use rexrs::api::session::Window;
-use rune::{Cursor, El, Icon, SpringPair, Transition, Tx, el, row, text};
+use rune::{Cursor, El, Icon, Transition, Tx, el, row, text};
 use serde_json::{Value, json};
 use std::{rc::Rc, time::Duration};
 
@@ -365,9 +365,10 @@ pub fn zoomed_chip(cx: SlotCtx<'_>, window: &Window, block: &str) -> Option<El> 
         let slot = cx.id;
         let target = block.to_owned();
         let key: Rc<str> = press_key(cx, window, block).into();
-        let wrapper = el().key(&key);
+        let wrapper = el().key(&key).transition(no_presence());
         let chip = el()
             .key(format!("pane-zoomed:{block}"))
+            .transition(fade_in())
             .role("button")
             .label("Restore pane")
             .cursor(Cursor::Pointer)
@@ -487,8 +488,7 @@ pub fn actions_in(
         .key(format!("pane-actions:{block}"))
         .center_y()
         .size(action_width(count), BUTTON)
-        .instant_changes()
-        .motion(STILL)
+        .motion(chrome_motion())
         .transition(no_presence());
     if !lit && !revealed(s, cx, block, merged) {
         return area.inert();
@@ -667,7 +667,7 @@ pub fn floating(header: El, card_radius: f32, top: f32) -> El {
         .continuous_corners()
         .fill(rgb(popover()).alpha(if palette().dark { 0.96 } else { 0.98 }))
         .box_shadow(shadow(0., 6., 18., drop_shadow(0.4)))
-        .transition(Transition::opacity().springs(SpringPair::new(SNAPPY, SNAPPY)))
+        .transition(Transition::opacity().springs(chrome_pair()))
         .child(
             el().pin(Some(0.), None, Some(0.), Some(0.))
                 .h(1.)

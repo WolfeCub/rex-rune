@@ -262,7 +262,7 @@ pub fn highlight(id: &str, radius: f32, destructive: bool) -> El {
         .border(1., outline)
         .matched(id.to_owned())
         .transition(no_presence())
-        .motion(SNAPPY)
+        .motion(chrome_motion())
 }
 
 /// The selection is subordinate to the focused search well. Without a field,

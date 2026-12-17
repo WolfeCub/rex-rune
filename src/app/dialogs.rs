@@ -95,7 +95,11 @@ fn modal_layer_with(s: &Workspace, surface: El, under: bool, top: f32, scrim_dis
             40.,
             rune::Color::BLACK.alpha(if palette().dark { 0.50 } else { 0.18 }),
         ))
-        .transition(pop_in());
+        .transition(if settings {
+            rune::Transition::opacity().springs(chrome_pair())
+        } else {
+            pop_in()
+        });
     let mut layer = overlay().center().pt(top);
     if under && s.panel.as_ref().is_some_and(|p| p.is_list()) {
         // Some lists handle their keys with nothing focused. A parent trap

@@ -373,9 +373,12 @@ limits](parity-2026-11/M2.7-pane-fade-focus.md).
 
 A pane header shows its program icon, name and activity. Click **Zoomed** to
 restore the other panes. The focused pane shows Split right, Split down,
-Zoom or Restore, and Close. Hover another header to show its buttons without
-moving the name or terminal. Below 200 pt the header keeps Zoom and Close.
-Split actions remain in the pane menu. Zoom is dimmed when there is only one
+Float pane, Zoom or Restore, and Close. On a floating pane, the same button
+returns the pane to tiles. Float is dimmed on the last tiled pane so other
+panes can return beside it. Hover another header to show its buttons without
+moving the name or terminal. Below 224 pt the header omits the floating
+action. Below 200 pt it keeps Zoom and Close. The pane menu still offers
+split and floating actions. Zoom is dimmed when there is only one
 pane, as is Close in a dedicated header on the last pane of a session.
 The pane menu and Commands still offer Close. The usual **Ask before closing**
 preference applies.
@@ -463,10 +466,13 @@ while the count is above zero. **Use colour for tab icons** chooses Always, Acti
 pane (only its first representative glyph in the tab on screen), Active tab, or
 Never. The local `interface.tab_icon_color` defaults to `"never"`, including
 absent and unknown values; other stored values are `"always"`, `"active_pane"` and
-`"active_tab"`. Only existing glyphs are tinted; labels, status and terminal
-output stay unchanged. Always tints every header's glyph; Active pane and Active
-tab tint it only while its pane has the keyboard. The inert active/inactive
-preview uses the same renderer. Shell-theme styling is not built yet. See [count
+`"active_tab"`. Only existing glyphs are tinted by default; labels, status and terminal
+output stay unchanged. **Full-colour tab icons** (`interface.tab_icon_tiles`,
+off by default and omitted when `false`) swaps coloured icons from tinted
+monochrome glyphs to each program's full-colour tile (matching session tiles in
+the sidebar and switcher) whenever **Use colour for tab icons** applies. Always
+colours every header's icon; Active pane and Active tab colour it only while its
+pane has the keyboard. The inert active/inactive preview uses the same renderer. Shell-theme styling is not built yet. See [count
 checks](parity-2026-11/M2.8-tab-icons.md) and [colour checks and
 limits](parity-2026-11/M2.8-tab-icon-colours.md).
 

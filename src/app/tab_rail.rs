@@ -278,14 +278,7 @@ fn append_tabs(s: &Workspace, cx: SlotCtx<'_>, mut names: El) -> (El, f32, f32) 
         if digits.is_some() {
             e = e.child(tab_number(key("tab-number"), position + 1, None).color(rgb(secondary)));
         }
-        e = tab_icons::append(
-            e,
-            &key("tab-icon"),
-            &icons,
-            active,
-            interface.tab_icon_color,
-            1.,
-        );
+        e = tab_icons::append(e, &key("tab-icon"), &icons, active, interface, 1.);
         if duplicate {
             if icons.is_empty() {
                 e = e.child(glyph(&TABS_TOP, 15., rgb(secondary)));

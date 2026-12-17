@@ -691,7 +691,7 @@ fn window_row(
         &format!("sidebar-tab-icon:{index}:{session}:{id}"),
         &icons,
         active,
-        s.settings.interface.tab_icon_color,
+        &s.settings.interface,
         if model.connected { 1. } else { 0.65 },
     )
     .child(

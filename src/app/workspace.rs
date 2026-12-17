@@ -2886,28 +2886,40 @@ impl Workspace {
 
     pub fn target(&self, block: &str) -> Option<PaneTarget> {
         let model = self.model();
+        let window = model.window()?;
         Some(PaneTarget {
             host: self.active,
+            host_id: self.hosts[self.active].id,
+            epoch: model.connection_epoch,
+            window: window.window_id.clone(),
             session: model.selected.clone()?,
             block: block.into(),
             label: self.block_label(block),
             name: self.pane_name(block),
-            tab: super::activity::tab_name(model, model.window()?, self.generated_titles()),
+            tab: super::activity::tab_name(model, window, self.generated_titles()),
         })
     }
 
     pub fn target_exists(&self, target: &PaneTarget) -> bool {
-        self.hosts[target.host]
-            .model
-            .views
-            .get(&target.session)
-            .is_some_and(|v| {
-                v.windows
-                    .iter()
-                    .flat_map(|w| &w.layers)
-                    .flat_map(|l| &l.blocks)
-                    .any(|b| b.block_id.as_deref() == Some(&target.block))
-            })
+        self.pane_window(target).is_some()
+    }
+
+    /// The tab and connection named by a pane close must still be the ones
+    /// the user saw. The worker checks the same epoch again after queueing.
+    fn send_pane_close(&mut self, target: &PaneTarget, payload: Value, mut hold: Hold) {
+        if !self.hosts.get(target.host).is_some_and(|host| {
+            host.id == target.host_id
+                && host.model.connected
+                && host.model.connection_epoch == target.epoch
+        }) || self
+            .pane_window(target)
+            .is_none_or(|w| w.window_id != target.window)
+        {
+            self.inform("That pane changed. Nothing was closed.");
+            return;
+        }
+        hold.epoch = Some(target.epoch);
+        self.send_close(target.host, HumanClose::Pane, payload, hold);
     }
 
     /// The floating-layer verbs for a captured pane, anchored where the pane menu was: the
@@ -3237,7 +3249,7 @@ impl Workspace {
                 };
                 if let Some(hold) = self.unasked_close(target.host, closing) {
                     self.close_panel(tx);
-                    self.send_close(target.host, HumanClose::Pane, payload, hold);
+                    self.send_pane_close(&target, payload, hold);
                     return;
                 }
                 let title = format!("Close {} in {}?", target.name, target.tab);
@@ -4046,7 +4058,7 @@ impl Workspace {
                         self.confirmed_pane_close(&target, &payload, Hold::default());
                     }
                     Some(target) => {
-                        self.send_close(target.host, HumanClose::Pane, payload, Hold::default());
+                        self.send_pane_close(&target, payload, Hold::default());
                     }
                     None if method == "session.close_window" || method == "block.close" => {
                         if let Some(session) = &self.model().selected {

@@ -153,6 +153,13 @@ pub struct InterfaceConfig {
     /// Maximum distinct cached program glyphs per tab (0–5); one preserves legacy behavior.
     pub tab_icon_count: u8,
     pub tab_icon_color: TabIconColor,
+    /// Draw coloured tab and pane-header icons using each program's full-colour tile instead of
+    /// a tinted monochrome glyph.
+    #[serde(
+        skip_serializing_if = "std::ops::Not::not",
+        deserialize_with = "lenient_bool"
+    )]
+    pub tab_icon_tiles: bool,
     /// None keeps the legacy `pane_padding` on all four sides. With a value here,
     /// `pane_padding` is horizontal only.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -222,6 +229,7 @@ impl Default for InterfaceConfig {
             tab_numbers: false,
             tab_icon_count: 1,
             tab_icon_color: TabIconColor::default(),
+            tab_icon_tiles: false,
             pane_padding_vertical: None,
             highlight_active_pane: None,
             fade_inactive_pane_headers: false,
@@ -556,6 +564,39 @@ mod tests {
             assert_eq!(
                 serde_json::to_value(&settings).unwrap()["interface"]["tab_icon_color"],
                 word
+            );
+        }
+    }
+
+    #[test]
+    fn tab_icon_tiles_defaults_omits_false_and_roundtrips() {
+        for value in [
+            json!({}),
+            json!({"interface": {}}),
+            json!({"interface": {"tab_icon_tiles": false}}),
+            json!({"interface": {"tab_icon_tiles": "yes"}}),
+            json!({"interface": {"tab_icon_tiles": 1}}),
+        ] {
+            let settings: Settings = serde_json::from_value(value).unwrap();
+            assert!(!settings.interface.tab_icon_tiles);
+        }
+        let default_json = serde_json::to_value(Settings::default()).unwrap();
+        assert!(default_json["interface"].get("tab_icon_tiles").is_none());
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rex-tab-tiles.json");
+        for (on, written) in [(true, Some(true)), (false, None)] {
+            let mut settings = Settings::default();
+            settings.interface.tab_icon_tiles = on;
+            settings.save(&path).unwrap();
+            assert_eq!(Settings::load(&path).unwrap().interface.tab_icon_tiles, on);
+            let disk: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert_eq!(
+                disk["interface"]
+                    .get("tab_icon_tiles")
+                    .and_then(|v| v.as_bool()),
+                written
             );
         }
     }

@@ -406,10 +406,98 @@ fn confirmation(
     )
 }
 
+fn confirm_link(heading: &str, target: &rex_rune::links::Target, height: f32) -> El {
+    let file = matches!(target, rex_rune::links::Target::LocalPath(_));
+    let destination = target.as_str();
+    let mut body = col().gap(12.).child(title(heading));
+    let warning = if file {
+        let name = std::path::Path::new(destination)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(destination);
+        body = body.child(
+            text(name.to_owned())
+                .key("file-name")
+                .font(strong(15.))
+                .color(rgb(ink()))
+                .truncate_middle(),
+        );
+        "Trust both the file and the app. Files can change, and mounted folders may use the network. Files with execute bits, launchers, installers and scripts are only shown in their folder."
+    } else {
+        "Any program can print a link. Only open it if you trust the destination and the app that handles it on this computer."
+    };
+    // Keep the suffix visible above the scroll area. Backslashes are refused
+    // by the parser, so the ASCII spelling below is unambiguous.
+    let mut details = col()
+        .key(if file { "file-path" } else { "app-uri" })
+        .gap(6.)
+        .max_h(height * 0.25)
+        .scroll(rune::ScrollSpec {
+            stick_bottom: false,
+        })
+        .child(
+            text(destination.to_owned())
+                .font(ui(14.))
+                .color(rgb(ink()))
+                .wrap_anywhere(),
+        );
+    if !destination.is_ascii() {
+        let mut escaped = String::new();
+        for ch in destination.chars() {
+            if ch.is_ascii() {
+                escaped.push(ch);
+            } else {
+                escaped.extend(ch.escape_unicode());
+            }
+        }
+        details = details.child(
+            text(format!("Unicode escapes · {escaped}"))
+                .font(ui(13.))
+                .color(rgb(muted_on_popover()))
+                .wrap_anywhere(),
+        );
+    }
+    let cancel = pill("cancel-link", "Cancel", Pill::Neutral, 32., |s, tx| {
+        s.cancel_panel(tx)
+    });
+    let mut actions = row()
+        .gap(8.)
+        .justify_end()
+        .child(safe_default(cancel).tab_index(1));
+    if file {
+        actions = actions.child(
+            pill(
+                "reveal-file",
+                "Show in folder",
+                Pill::Neutral,
+                32.,
+                |s, tx| s.confirm_link(true, tx),
+            )
+            .tab_index(2),
+        );
+    }
+    let open = pill(
+        "open-link",
+        if file { "Open with…" } else { "Open" },
+        Pill::Primary,
+        32.,
+        |s, tx| s.confirm_link(false, tx),
+    );
+    body.child(details)
+        .child(
+            text(warning)
+                .font(ui(13.))
+                .color(rgb(muted_on_popover()))
+                .wrap(),
+        )
+        .child(actions.child(open.tab_index(if file { 3 } else { 2 })))
+}
+
 pub fn dialog(s: &Workspace, viewport: [f32; 2]) -> Option<El> {
     let panel = s.panel.as_ref()?;
     let body = match &panel.kind {
         PanelKind::Form(f) => form(s, f),
+        PanelKind::OpenLink(link) => confirm_link(&panel.title, &link.target, viewport[1]),
         PanelKind::Confirm {
             method,
             description,

@@ -471,6 +471,29 @@ fn interface(s: &Workspace) -> El {
                         s.save();
                     },
                 ),
+                setting(
+                    "Full-colour tab icons",
+                    if s.settings.interface.tab_icon_count == 0 {
+                        "No icons are shown while Show tab icons is 0."
+                    } else if s.settings.interface.tab_icon_color
+                        == rex_rune::settings::interface::TabIconColor::Never
+                    {
+                        "Coloured icons draw each program's full-colour tile once Use colour for tab icons is on."
+                    } else {
+                        "Coloured icons draw each program's full-colour tile instead of a tinted glyph."
+                    },
+                    Switch::new(s.settings.interface.tab_icon_tiles)
+                        .flat()
+                        .label("Full-colour tab icons")
+                        .hide_label()
+                        .on_toggle(|s: &mut Workspace| {
+                            s.settings.interface.tab_icon_tiles =
+                                !s.settings.interface.tab_icon_tiles;
+                            s.save();
+                        })
+                        .build(k)
+                        .key("tab-icon-tiles"),
+                ),
                 super::tab_icons::preview(s),
                 setting(
                     "Tabs fill available space",

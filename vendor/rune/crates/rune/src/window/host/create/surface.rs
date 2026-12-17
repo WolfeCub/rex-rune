@@ -581,6 +581,12 @@ impl Host {
         self.record_live_window_state();
         self.stop_showing();
         self.wind_down();
+        // A window that finishes (`finish_given_up`) ends its drags as a close does, while it
+        // still has its native window.
+        #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
+        if !self.keep_running {
+            self.wayland_drop_closed();
+        }
         self.release_dropping_gpu();
         self.app.rt_mut().set_render_tier(None);
         self.idle = true;

@@ -411,7 +411,8 @@ without default features.
   reference is gone and no task is left. Tests: `src/a11y/unix_tests.rs` (error
   classification) and `src/a11y/unix_bus_tests.rs` (a private `dbus-daemon` with a
   stand-in `org.a11y.Bus`, skipped without `dbus-daemon`; one test counts the
-  process's sockets across 16 connections in a child test process). Upstream
+  process's sockets across 28 connections, after one more to warm up, in a child
+  test process). Upstream
   replaced zbus with its own D-Bus crate in
   [#8105](https://github.com/anomalyco/rune/pull/8105); on a bump past it, drop the
   executor part and check that the missing-property reading is still there.
@@ -430,14 +431,23 @@ without default features.
   `src/quit/process.rs` for a fast exit, and the run's error for an orderly one
   (`src/window/event_loop.rs`). `Host::gave_up` (`src/window/host.rs`,
   `host/init.rs`, `host/any_host.rs`, `AnyHost::gave_up` in `src/window/wake.rs`)
-  and `Windows::gpu_failure` (`src/window/startup.rs`) carry it. Tests:
-  `src/window/host/lifecycle/close_tests.rs` and `src/window/app_events_tests.rs`.
+  and `Windows::gpu_failure` (`src/window/startup.rs`) carry it. A give-up while a
+  quit is already under way leaves that quit's status alone. `turn_ends` paints, so a
+  window can be given up there: `Windows::finish_event_loop_turn`
+  (`src/window/handler/lifecycle.rs`) checks for cleanup again after it
+  (`turn_needs_cleanup`, `hosts_need_turn_cleanup`), where upstream checked only for a
+  pending focus request, so the loop never sleeps with no window left. A finishing
+  window ends its Wayland drags (`wayland_drop_closed`) before its native window goes.
+  Tests: `src/window/host/lifecycle/close_tests.rs`,
+  `src/window/app_events_tests.rs` and `src/window/handler_tests.rs`.
 
 To run the tests for these two patches, copy `src/` over an upstream checkout at
 `b6370e54` and run, from it, `cargo test --profile test-quick -p rune --lib
 --no-default-features` with the features Rex names in its `Cargo.toml`, filtered to
-`a11y::unix`, `close_tests`, `app_events_tests` and the other `window::` filters
-above.
+`a11y::unix`, `window::host::create::surface`, `window::gpu_surface`,
+`window::app_events`, `window::state::life`, `window::quit_cleanup`,
+`window::host::lifecycle::close`, `window::handler`, `window::event_loop`,
+`window::host::gpu_loss`, `window::host::park_gpu` and `quit::`.
 
 ## Retired patches
 

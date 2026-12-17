@@ -343,8 +343,6 @@ impl Host {
             reason,
         );
         let GiveUpOutcome::Finished { quit_after } = outcome else { return };
-        #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
-        self.wayland_drop_closed();
         self.recover_wake.disconnect();
         self.gave_up = Some(reason.to_owned());
         self.finish_host();

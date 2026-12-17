@@ -97,7 +97,6 @@ pub struct Notice {
 }
 
 pub struct Workspace {
-    pub logo: Option<rune::Image>,
     pub images: Option<rune::ImageCache>,
     pub options: Options,
     pub settings: Settings,
@@ -464,7 +463,6 @@ impl Workspace {
         };
         let local_keymap = super::recorder::local_keymap(&settings);
         let mut this = Self {
-            logo: None,
             images: None,
             options,
             settings,
@@ -1864,7 +1862,7 @@ impl Workspace {
         None
     }
 
-    pub fn save(&mut self) {
+    pub fn save(&mut self) -> bool {
         self.settings.last_host = self
             .settings
             .hosts
@@ -1876,10 +1874,13 @@ impl Workspace {
             // A host was added, edited or removed, or something was chosen for it.
             self.end_first_run();
         }
-        if let Err(error) = self.settings.save_merged(&self.settings_path) {
-            self.notify(format!("Preferences not saved: {error:#}"));
-        }
+        let result = self.settings.save_merged(&self.settings_path);
         self.sync_prefetch();
+        if let Err(error) = result {
+            self.notify(format!("Preferences not saved: {error:#}"));
+            return false;
+        }
+        true
     }
 
     /// Ask each host for the views of the sessions whose tabs the sidebar lists: those of

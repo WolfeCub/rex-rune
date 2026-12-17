@@ -4,6 +4,7 @@ mod actions;
 mod activity;
 mod activity_chip;
 mod activity_list;
+mod app_icon;
 mod appearance;
 mod bindings;
 mod commands;
@@ -98,8 +99,6 @@ use rune::{AppSpec, Cx, El, ResizeEdge, Tx, col, el, row};
 use std::time::Duration;
 use theme::*;
 use workspace::Workspace;
-
-const APP_ICON: &[u8] = include_bytes!("../../resources/icons/256x256/apps/dev.shuv.rex-rune.png");
 
 /// The app id windows carry unless `--app-id` names another; the launcher's name and
 /// `StartupWMClass`.
@@ -561,7 +560,7 @@ pub fn run(
     let fonts = fonts::launch(family, fallbacks);
     // Before any window exists: Rune keeps the first id it is given.
     rune::set_app_id(app_id(options.app_id.as_deref(), &mut std::io::stderr()));
-    if let Err(error) = rune::set_app_icon(APP_ICON) {
+    if let Err(error) = app_icon::set_window_icon(settings.interface.app_icon) {
         eprintln!("Could not load the Rex window icon: {error}");
     }
     Workspace::clean_up_download_leftovers();
@@ -571,9 +570,7 @@ pub fn run(
         fonts: fonts.files,
         families: fonts.families,
         setup: Some(|s: &mut Workspace, wake| {
-            let images = rune::ImageCache::new(wake);
-            s.logo = Some(images.load(APP_ICON));
-            s.images = Some(images);
+            s.images = Some(rune::ImageCache::new(wake));
         }),
         on_key: Some(input::on_window_key),
         poll: Some(poll),

@@ -1338,7 +1338,7 @@ fn empty_in(s: &Workspace, cx: SlotCtx<'_>) -> El {
             .px(12.)
             .gap(12.)
             .items_center()
-            .children(s.logo.is_some().then(|| super::widgets::app_logo(s, 44.)))
+            .child(super::widgets::app_logo(s, 44.))
             .child(
                 text(title)
                     .key("empty-title")

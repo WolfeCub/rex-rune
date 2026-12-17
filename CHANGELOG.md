@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- **App icon picker ([#414](https://github.com/shuv1337/rex-rune/issues/414)).** Settings → Interface → App icon offers Bright, Twilight, Vibe, Shell (the default) and Spookie. Choosing an icon updates About, the first-launch view and empty panes at once, requests the chosen artwork for new windows, and on Linux updates the standard per-user launcher while leaving system launchers, symlinks and custom icon names alone. Thanks to [@petolofsson](https://github.com/petolofsson) for the implementation.
+
 ### Fixed
 
 - **Windows no longer close after about ten hours on KDE Plasma ([#439](https://github.com/shuv1337/rex-rune/issues/439)).** Rune's screen reader watcher reconnected to the session bus every 30 seconds on desktops whose accessibility bus has no `ScreenReaderEnabled` property, such as KDE Plasma, and could leave each old connection's socket open. After about ten hours the process ran out of file descriptors and its windows closed. The watcher now reads a missing property as no screen reader and keeps one connection, and every connection it does give up is closed for good. Thanks to [@jpenilla](https://github.com/jpenilla) for the report and the investigation.

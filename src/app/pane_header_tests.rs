@@ -903,6 +903,8 @@ fn the_pane_headers_setting_saves_each_choice_and_a_relaunch_keeps_it() {
     ws.perform(Intent::Settings, &mut rune::Tx::default());
     let mut rt = runtime_at(ws, (1440., 1000.));
     settle(&mut rt);
+    rt.update(|_, tx| tx.scroll_center("pane-header"));
+    settle(&mut rt);
     assert_eq!(element(&rt, "pane-header").label.as_deref(), Some("Auto"));
     assert_eq!(rt.state.settings.pane_header, PaneHeader::Auto);
     for (label, header) in [

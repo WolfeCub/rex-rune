@@ -951,3 +951,92 @@ fn working_in_tabs_sits_under_activity_and_needs_it() {
     );
     std::fs::remove_file(&rt.state.settings_path).ok();
 }
+
+#[test]
+fn app_icon_picker_offers_five_icons_and_defaults_to_shell() {
+    use rex_rune::settings::interface::AppIcon;
+    let mut rt = settings_at(SettingsSection::Interface, 1., (1024., 700.));
+    rt.update(|_, tx| tx.scroll_center("app-icons"));
+    settle(&mut rt);
+    assert_eq!(rt.state.settings.interface.app_icon, AppIcon::Shell);
+    let tiles: Vec<_> = rt
+        .elements()
+        .into_iter()
+        .filter(|e| !e.exiting)
+        .filter_map(|e| e.key?.strip_prefix("app-icon-").map(str::to_owned))
+        .collect();
+    assert_eq!(tiles, ["Bright", "Twilight", "Vibe", "Shell", "Spookie"]);
+    let saved = |rt: &Runtime<Workspace>| -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(&rt.state.settings_path).unwrap()).unwrap()
+    };
+    click(&mut rt, "app-icon-Vibe");
+    assert_eq!(saved(&rt)["interface"]["app_icon"], "vibe");
+    assert_eq!(
+        relaunch(&rt.state).settings.interface.app_icon,
+        AppIcon::Vibe
+    );
+    press(&mut rt, Key::Right);
+    assert!(focused(&rt).unwrap().contains("app-icon-Shell"));
+    press(&mut rt, Key::Enter);
+    assert!(saved(&rt)["interface"].get("app_icon").is_none());
+    assert_eq!(
+        relaunch(&rt.state).settings.interface.app_icon,
+        AppIcon::Shell
+    );
+
+    // Search Settings highlights the App icon card behind its tiles, and keeps tile focus
+    // when the search mark expires.
+    click(&mut rt, "settings-search");
+    for c in "spookie".chars() {
+        press(&mut rt, Key::Text(c.to_string()));
+    }
+    press(&mut rt, Key::Enter);
+    settle(&mut rt);
+    let found = rect(&rt, "settings-found");
+    let group = rect(&rt, "app-icons");
+    assert!(
+        found[0] >= group[0] - 0.5 && found[1] >= group[1] - 0.5,
+        "{found:?} in {group:?}"
+    );
+    click(&mut rt, "app-icon-Spookie");
+    assert_eq!(rt.state.settings.interface.app_icon, AppIcon::Spookie);
+    let active_focus = focused(&rt).unwrap();
+    assert!(active_focus.contains("app-icon-Spookie"));
+    rt.update(|s, tx| {
+        let later = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        s.poll_settings(later, tx);
+    });
+    settle(&mut rt);
+    assert_eq!(focused(&rt).as_deref(), Some(active_focus.as_str()));
+}
+
+#[test]
+fn app_icon_picker_wraps_and_keeps_keyboard_navigation_at_minimum_size() {
+    let mut rt = settings_at(SettingsSection::Interface, 1., (640., 480.));
+    rt.update(|_, tx| tx.scroll_center("app-icons"));
+    settle(&mut rt);
+    let first = rect(&rt, "app-icon-Bright");
+    let second = rect(&rt, "app-icon-Shell");
+    assert!(
+        close(first[0], second[0]) && first[1] + first[3] <= second[1],
+        "{first:?} {second:?}"
+    );
+    click(&mut rt, "app-icon-Vibe");
+    press(&mut rt, Key::Right);
+    assert!(focused(&rt).unwrap().contains("app-icon-Shell"));
+}
+
+#[test]
+fn app_icon_stays_on_default_if_saving_fails() {
+    let mut rt = settings_at(SettingsSection::Interface, 1., (1024., 700.));
+    rt.update(|s, tx| {
+        std::fs::create_dir(&s.settings_path).unwrap();
+        tx.scroll_center("app-icons");
+    });
+    settle(&mut rt);
+    click(&mut rt, "app-icon-Bright");
+    assert_eq!(
+        rt.state.settings.interface.app_icon,
+        rex_rune::settings::interface::AppIcon::Shell
+    );
+}

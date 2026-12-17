@@ -78,7 +78,7 @@ fn keywords(page: Page, ssh_available: bool) -> &'static str {
         Page::Sub(SubPage::AdvancedFont) => "font leading tracking spacing fallback bold italic",
         Page::Section(section) => match section {
             SettingsSection::Interface => {
-                "appearance layout window scale zoom sidebar tabs downloads colors colours palette"
+                "appearance layout window scale zoom icon sidebar tabs downloads colors colours palette"
             }
             SettingsSection::Server => {
                 "active host connection version build process listeners tailscale tailnet sign in sign out members login pair pairing device qr"

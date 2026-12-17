@@ -250,6 +250,7 @@ fn interface(s: &Workspace) -> El {
     };
     page([
         appearance(s, percent),
+        super::app_icon::picker(s, row_room(s)),
         section(
             "Toolbar",
             [

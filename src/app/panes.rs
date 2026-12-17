@@ -772,6 +772,8 @@ fn pane_card(
                         }
                         return;
                     }
+                    let primary = super::platform::keys::primary(tx.mods());
+                    let options = s.link_options(k2.0, primary);
                     let Some(t) = s.terminals.get_mut(&k2) else {
                         return;
                     };
@@ -786,12 +788,12 @@ fn pane_card(
                         // Ctrl+click opens a link, even over a program that tracks the mouse.
                         t.pressed_link = None;
                         if button == "left"
-                            && super::platform::keys::primary(mods)
-                            && let Some((_, link)) = t.link_at(d.x, d.y, cell)
+                            && primary
+                            && let Some((_, link)) = t.link_at(d.x, d.y, cell, options)
                         {
                             t.clear_selection();
                             t.mouse = None;
-                            t.pressed_link = Some(link.uri);
+                            t.pressed_link = Some(link);
                             return;
                         }
                         // Shift keeps local selection, as Ghostty and xterm do.
@@ -804,17 +806,16 @@ fn pane_card(
                         t.mouse = None;
                     }
                     // A Ctrl+press on a link opens it if released over the same link.
-                    if let Some(uri) = &t.pressed_link {
+                    if let Some(pressed) = &t.pressed_link {
                         if d.phase != Phase::Up {
                             tx.live_only();
                             return;
                         }
                         let same = t
-                            .link_at(d.x, d.y, cell)
-                            .is_some_and(|(_, l)| &l.uri == uri);
-                        let uri = t.pressed_link.take().filter(|_| same);
-                        if let Some(uri) = uri {
-                            s.open_link(uri);
+                            .link_at(d.x, d.y, cell, options)
+                            .is_some_and(|(_, l)| &l == pressed);
+                        if let Some(link) = t.pressed_link.take().filter(|_| same) {
+                            s.activate_link(&k2, link.target);
                         }
                         return;
                     }
@@ -877,6 +878,8 @@ fn pane_card(
                     let cell = s.metrics().cell;
                     let focused = s.focused_key().as_ref() == Some(&k4);
                     let in_copy = s.copy_mode_on(&k4);
+                    let primary = super::platform::keys::primary(tx.mods());
+                    let options = s.link_options(k4.0, primary);
                     let Some(t) = s.terminals.get_mut(&k4) else {
                         tx.live_only();
                         return;
@@ -886,8 +889,8 @@ fn pane_card(
                         return;
                     }
                     // Holding Ctrl shows the link a click would open.
-                    let link = if super::platform::keys::primary(tx.mods()) {
-                        t.link_at(p.x, p.y, cell)
+                    let link = if primary {
+                        t.link_at(p.x, p.y, cell, options)
                     } else {
                         None
                     };

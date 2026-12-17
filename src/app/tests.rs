@@ -5097,6 +5097,10 @@ fn ssh_start_is_explicit_one_shot_and_defaults_to_not_now() {
     ws.hosts[0].model.ssh_problem = Some(ssh_facts("Linux", 1000, true));
     let commands = capture_host(&mut ws, 0);
     let mut rt = runtime_at(ws, (640., 480.));
+    // Let the empty pane settle at the minimum window size before clicking.
+    for _ in 0..40 {
+        rt.frame(1. / 60.);
+    }
     assert!(has(&rt, "offer-ssh-start"));
     assert!(rt.state.ssh_setup.ran.is_empty());
     click(&mut rt, "offer-ssh-start");

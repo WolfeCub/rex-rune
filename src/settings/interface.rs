@@ -12,6 +12,25 @@ pub enum ToolbarBehavior {
     Always,
 }
 
+/// Local app artwork. Missing and unknown choices use Shell.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AppIcon {
+    Bright,
+    Twilight,
+    Vibe,
+    Spookie,
+    #[default]
+    #[serde(other)]
+    Shell,
+}
+
+impl AppIcon {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// Which existing program glyphs use colour; unknown future values stay monochrome.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -95,6 +114,8 @@ pub const DEFAULT_BACKGROUND_OPACITY: f32 = 1.0;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct InterfaceConfig {
+    #[serde(skip_serializing_if = "AppIcon::is_default")]
+    pub app_icon: AppIcon,
     pub toolbar: ToolbarBehavior,
     /// Round the corners of a floating window where Rex draws its own frame (Linux).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -196,6 +217,7 @@ impl CloseConfirm {
 impl Default for InterfaceConfig {
     fn default() -> Self {
         Self {
+            app_icon: AppIcon::default(),
             toolbar: ToolbarBehavior::default(),
             rounded_window_corners: false,
             hide_toolbar_buttons: false,
@@ -691,5 +713,55 @@ mod tests {
             );
             assert_eq!(loaded.interface.background_opacity_cells, serialized);
         }
+    }
+
+    #[test]
+    fn app_icon_defaults_unknown_partial_and_disk_roundtrip() {
+        for value in [
+            json!({}),
+            json!({"interface": {}}),
+            json!({"interface": {"app_icon": "shell"}}),
+            json!({"interface": {"app_icon": "future_icon"}}),
+            json!({"interface": {"app_icon": "Bright"}}),
+        ] {
+            let settings: Settings = serde_json::from_value(value).unwrap();
+            assert_eq!(settings.interface.app_icon, AppIcon::Shell);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("workspace.json");
+        for (choice, serialized) in [
+            (AppIcon::Bright, Some("bright")),
+            (AppIcon::Twilight, Some("twilight")),
+            (AppIcon::Vibe, Some("vibe")),
+            (AppIcon::Spookie, Some("spookie")),
+            (AppIcon::Shell, None),
+        ] {
+            let mut settings = Settings::default();
+            settings.interface.app_icon = choice;
+            settings.save(&path).unwrap();
+            assert_eq!(Settings::load(&path).unwrap().interface, settings.interface);
+            let disk: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert_eq!(
+                disk["interface"].get("app_icon").and_then(|v| v.as_str()),
+                serialized
+            );
+        }
+        // Merged saves preserve another window's app_icon when untouched, and clear the key
+        // when returning to Shell.
+        let mut a = Settings::load(&path).unwrap();
+        let mut b = Settings::load(&path).unwrap();
+        a.interface.app_icon = AppIcon::Twilight;
+        a.save_merged(&path).unwrap();
+        b.interface.tab_numbers = true;
+        b.save_merged(&path).unwrap();
+        let merged = Settings::load(&path).unwrap();
+        assert_eq!(merged.interface.app_icon, AppIcon::Twilight);
+        assert!(merged.interface.tab_numbers);
+        a.interface.app_icon = AppIcon::Shell;
+        a.save_merged(&path).unwrap();
+        let disk: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert!(disk["interface"].get("app_icon").is_none());
     }
 }

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- **Local file links and app links in the terminal on Linux ([#415](https://github.com/shuv1337/rex-rune/issues/415)).** In a pane on this computer's own Rex socket, Ctrl+click on an absolute path or a local `file:` link asks first, with Cancel focused, and shows the full path. **Show in folder** and **Open with…** go through the desktop portal with a read-only descriptor; symbolic links are refused, and files with an execute bit or a launcher, installer or script suffix (`.desktop`, `.sh`, `.AppImage` and others) are only shown in their folder. Paths printed by any other host are not links. Settings → Terminal → Links → **Links that open apps** decides what Ctrl+click does on links such as `ssh://user@host`: **Ask First** (the default) shows the destination before handing it to the desktop, **Always Open** skips the question, and **Never Open** turns them off. Web and mail links are unchanged, and a printed `rex://` link is never opened from the terminal. Thanks to [@petolofsson](https://github.com/petolofsson) for the change and the issue.
+
 ### Fixed
 
 - **Windows no longer close after about ten hours on KDE Plasma ([#439](https://github.com/shuv1337/rex-rune/issues/439)).** Rune's screen reader watcher reconnected to the session bus every 30 seconds on desktops whose accessibility bus has no `ScreenReaderEnabled` property, such as KDE Plasma, and could leave each old connection's socket open. After about ten hours the process ran out of file descriptors and its windows closed. The watcher now reads a missing property as no screen reader and keeps one connection, and every connection it does give up is closed for good. Thanks to [@jpenilla](https://github.com/jpenilla) for the report and the investigation.

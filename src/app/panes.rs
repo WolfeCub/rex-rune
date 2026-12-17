@@ -264,7 +264,7 @@ fn header(
             &format!("pane-icon:{block}"),
             &icons,
             focused,
-            s.settings.interface.tab_icon_color,
+            &s.settings.interface,
             fade,
         )
     } else {

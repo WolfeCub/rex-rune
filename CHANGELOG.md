@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- **Full-colour tab icons ([#438](https://github.com/shuv1337/rex-rune/issues/438)).** Settings → Interface → Sidebar and tabs has a **Full-colour tab icons** switch (`interface.tab_icon_tiles`, off by default and omitted from `workspace.json` when off). While it is on, coloured tab and pane-header icons draw each program's full-colour tile from Superlogical's icon set instead of a single-colour tinted glyph, following **Use colour for tab icons** (`Always`, `Active pane`, `Active tab`). Uncoloured slots and `Never` stay monochrome glyphs, and layout, terminals and server traffic are unchanged. Thanks to Feras Alazzeh ([@FerasAlazzeh](https://github.com/FerasAlazzeh)) for the implementation.
+
 ### Fixed
 
 - **Windows no longer close after about ten hours on KDE Plasma ([#439](https://github.com/shuv1337/rex-rune/issues/439)).** Rune's screen reader watcher reconnected to the session bus every 30 seconds on desktops whose accessibility bus has no `ScreenReaderEnabled` property, such as KDE Plasma, and could leave each old connection's socket open. After about ten hours the process ran out of file descriptors and its windows closed. The watcher now reads a missing property as no screen reader and keeps one connection, and every connection it does give up is closed for good. Thanks to [@jpenilla](https://github.com/jpenilla) for the report and the investigation.

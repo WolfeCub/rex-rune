@@ -20,6 +20,7 @@ use std::{
 
 mod active_tab;
 pub mod activity;
+pub mod auto_close;
 mod batch;
 use batch::{declare_themes, query_activity};
 pub mod clipboard;
@@ -70,6 +71,10 @@ pub struct NewSession {
     pub cwd: Option<String>,
     /// Keep the terminal open after `command` exits.
     pub hold: bool,
+    /// Close this session when its launched command's block exits and the session has no
+    /// blocks or windows left. Only a `-e`/`--exec` launch without `--hold`, `--new` or
+    /// `--keep-session` sets this.
+    pub disposable: bool,
 }
 
 impl NewSession {
@@ -113,8 +118,9 @@ pub struct Options {
     /// Explicitly create a persistent session.
     #[arg(long, conflicts_with = "session")]
     pub new: Option<String>,
-    /// Create a session whose terminal runs COMMAND with ARGS instead of a shell. Must come
-    /// last: every argument after it belongs to the command, as given.
+    /// Create a session whose terminal runs COMMAND with ARGS instead of a shell. Without
+    /// --hold or --keep-session, the session closes when COMMAND exits and nothing is left
+    /// in it. Must come last: every argument after it belongs to the command, as given.
     #[arg(
         short = 'e',
         long,
@@ -136,6 +142,10 @@ pub struct Options {
     /// With --exec, keep the terminal open after the command exits.
     #[arg(long, conflicts_with_all = ["session", "block"])]
     pub hold: bool,
+    /// With --exec, keep the session after the command exits instead of closing it when it
+    /// has no blocks or windows left.
+    #[arg(long, conflicts_with_all = ["session", "block"])]
+    pub keep_session: bool,
     /// The app id the window carries, which desktops match to launchers and window rules
     /// (Linux and BSD; other systems ignore it).
     #[arg(long, value_name = "APP")]
@@ -166,7 +176,8 @@ pub struct Options {
     #[arg(
         value_name = "URL",
         conflicts_with_all = [
-            "endpoint", "session", "block", "new", "exec", "dir", "title", "hold", "check_update"
+            "endpoint", "session", "block", "new", "exec", "dir", "title", "hold",
+            "keep_session", "check_update"
         ]
     )]
     pub link: Option<String>,
@@ -278,6 +289,10 @@ impl Options {
             command: self.exec.clone(),
             cwd: self.dir.clone(),
             hold: self.hold,
+            disposable: !self.exec.is_empty()
+                && !self.hold
+                && self.new.is_none()
+                && !self.keep_session,
         })
     }
 
@@ -863,6 +878,9 @@ pub struct HostModel {
     pub view_fetches: Vec<(u64, ViewFetchOutcome)>,
     /// Completed block inventory checks for a person's session close, drained once by the UI.
     pub session_close_checks: Vec<session_close::Reply>,
+    /// A disposable `-e`/`--exec` session with no blocks or windows left. The UI sends one
+    /// close through `Workspace::send_close`; taken once and never retried.
+    pub auto_close: Option<auto_close::CloseRequest>,
     /// Most recent read-only directory reply; only its browser/request may consume it.
     pub directory: Option<Arc<directory::Reply>>,
     pub views: HashMap<String, session::ViewResponse>,
@@ -1905,6 +1923,7 @@ impl Shared {
                 m.program_resume_unsupported = false;
                 m.focus_history_result = None;
                 m.session_close_checks.clear();
+                m.auto_close = None;
                 m.early_tickets.clear();
                 m.early_sizes.clear();
                 m.bring_up_claimed.clear();
@@ -2903,6 +2922,12 @@ fn remove_session(
         if m.selected.as_deref() == Some(id) {
             m.selected = None;
         }
+        if m.auto_close
+            .as_ref()
+            .is_some_and(|request| request.session == id)
+        {
+            m.auto_close = None;
+        }
         m.attached.remove(id);
     });
     sweep.cancel_session(id);
@@ -3512,6 +3537,7 @@ async fn run_host(
                 m.actions_in_flight = 0;
                 m.view_fetches.clear();
                 m.focus_history_result = None;
+                m.auto_close = None;
                 m.client_id = identity.id.clone();
                 m.protocol.api_revision = Some(control.welcome().api_revision);
                 m.server_info = server_info::ServerInfo::welcomed(control.welcome());
@@ -3554,6 +3580,7 @@ async fn run_host(
             });
             let mut state = ControlState { prompts_enabled, ..Default::default() };
             let mut sweep = status_sweep::Reader::default();
+            let mut auto_close = auto_close::Tracker::default();
             let mut downloads = downloads::Downloads::default();
             #[cfg(test)]
             let mut tailscale_change = shared
@@ -3592,9 +3619,22 @@ async fn run_host(
             apply_bootstrap(shared, &mut state, reply, started);
             if let Some(new) = create.take() {
                 // Take before calling: an uncertain response must never create twice.
+                let disposable = new.disposable;
                 let params = new.params(new_block_theme(shared, theme.as_ref()));
                 let created = request(&mut control, "session.create", params).await?;
                 preferred = created["session_id"].as_str().map(str::to_owned);
+                if disposable && let Some(session) = preferred.clone() {
+                    let launched = created["initial_windows"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .flat_map(|window| window["block_ids"].as_array().into_iter().flatten())
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect();
+                    let epoch = shared.model.lock().expect("host model").connection_epoch;
+                    auto_close.begin(epoch, session, launched);
+                }
                 list(&mut control, shared, &mut state, &mut sweep).await?;
             }
             let selected = {
@@ -3681,6 +3721,7 @@ async fn run_host(
                 }
                 if !exclusive {
                     pairing_change.poll(&mut control, &mut server_reads, shared).await?;
+                    auto_close.start(&mut control, shared).await?;
                 }
                 if metadata_due && !exclusive && inputs.in_flight() == 0 {
                     declare_themes(&mut control, shared, &mut state, &workers, theme.as_ref(), &mut deferred_events).await?;
@@ -3975,6 +4016,7 @@ async fn run_host(
                     reply = hosts_reads.finished(), if !exclusive && hosts_reads.in_flight() => hosts::record(shared, reply),
                     _ = directory_reads.finished(shared), if !exclusive && directory_reads.in_flight() => {}
                     _ = session_close_checks.finished(shared), if session_close_checks.in_flight() => {}
+                    reply = auto_close.finished(), if !exclusive && auto_close.in_flight() => auto_close.record(shared, reply),
                     fetched = view_fetches.finished(), if !exclusive && view_fetches.in_flight() => {
                         match fetched {
                             view_fetch::Event::Reply { session, ids, result: Ok((seq, view)) } => {

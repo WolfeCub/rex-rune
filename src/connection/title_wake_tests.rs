@@ -174,6 +174,7 @@ async fn host_loop_delivers_the_final_hidden_title_without_another_event() {
             session: SESSION.into(),
             window: None,
             claim: false,
+            focus_generation: None,
             size: None,
             deadline: Instant::now() + Duration::from_secs(8),
         })

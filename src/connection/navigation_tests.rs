@@ -88,6 +88,7 @@ async fn navigation_correlates_success_and_failure_without_extra_attaches() {
                 session: session.into(),
                 window: window.map(str::to_owned),
                 claim: false,
+                focus_generation: None,
                 size: None,
             })
             .unwrap();
@@ -146,6 +147,7 @@ async fn expired_queued_navigation_never_reaches_the_server() {
             session: "other".into(),
             window: Some("w".into()),
             claim: false,
+            focus_generation: None,
             size: None,
         })
         .unwrap();
@@ -185,6 +187,7 @@ async fn selecting_the_current_session_clears_a_sticky_notice() {
             session: SESSION.into(),
             window: None,
             claim: false,
+            focus_generation: None,
             size: None,
         })
         .unwrap();
@@ -208,6 +211,7 @@ async fn disconnected_navigation_is_failed_by_id_not_replayed() {
             session: SESSION.into(),
             window: Some("w".into()),
             claim: false,
+            focus_generation: None,
             size: None,
         })
         .unwrap();

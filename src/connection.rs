@@ -545,6 +545,59 @@ impl InputAcks {
     }
 }
 
+/// How long a pane opening its first stream stays blank before showing the exception strip,
+/// so a stuck ticket or slow dial never leaves a pane silently blank forever.
+pub const OPENING_GRACE: Duration = Duration::from_secs(2);
+
+/// Lock-free window focus state shared between the UI thread and each host worker.
+/// Packs `(generation << 1) | u64::from(focused)` so a queued `Navigate` observes a window
+/// blur immediately before sending `session.own_block` or `com.superlogical.terminal.resize`.
+#[derive(Debug)]
+pub struct WindowFocus(std::sync::atomic::AtomicU64);
+
+impl Default for WindowFocus {
+    fn default() -> Self {
+        Self(std::sync::atomic::AtomicU64::new(1))
+    }
+}
+
+impl WindowFocus {
+    pub fn set(&self, focused: bool, generation: u64) {
+        let packed = (generation << 1) | u64::from(focused);
+        self.0.store(packed, std::sync::atomic::Ordering::Release);
+    }
+
+    pub fn matches(&self, generation: u64) -> bool {
+        let packed = self.0.load(std::sync::atomic::Ordering::Acquire);
+        (packed & 1) == 1 && (packed >> 1) == generation
+    }
+}
+
+/// Blocks for which `bring_up` sent `session.own_block` during a switch, so the UI records
+/// them in its focus-period `claimed` / `claimed_tabs` sets and skips a duplicate `Claim` RPC.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BringUpClaim {
+    pub epoch: u64,
+    pub focus_generation: Option<u64>,
+    pub session: String,
+    pub window: Option<String>,
+    pub blocks: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClaimOutcome {
+    Answered,
+    Refused,
+    Pending,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClaimResult {
+    pub epoch: u64,
+    pub blocks: Vec<String>,
+    pub outcome: ClaimOutcome,
+}
+
 #[derive(Default)]
 pub struct Model {
     pub input_acks: InputAcks,
@@ -556,6 +609,8 @@ pub struct Model {
     pub block: String,
     pub connected: bool,
     pub control_connected: bool,
+    /// The host's connection epoch mirrored onto this pane when connected.
+    pub control_epoch: u64,
     pub owner: bool,
     pub revision: u64,
     pub restore_generation: u64,
@@ -570,10 +625,18 @@ pub struct Model {
     /// reconciles once.
     pub copy_ended_epoch: u64,
     /// The pane's first stream is still opening: nothing drawn yet and nothing failed. Set by
-    /// the worker that creates the pane, cleared by its first frame or first failure.
+    /// the worker that creates the pane, cleared by its first frame, first failure, or
+    /// [`OPENING_GRACE`].
     pub opening: bool,
+    /// When the pane worker started opening its first stream, for [`OPENING_GRACE`].
+    pub opening_since: Option<Instant>,
+    /// The server closed this terminal's stream permanently (WebSocket close code 4000).
+    pub closed_on_server: bool,
     /// A data ticket fetched for this pane before it started, and when it expires.
     pub early_ticket: Option<(String, Instant)>,
+    /// Columns and rows already sent for this pane by `bring_up`, so `Term::resize_if_owner`
+    /// skips a duplicate matching resize on first layout.
+    pub seeded_size: Option<(u16, u16)>,
 }
 
 #[derive(Clone)]
@@ -724,9 +787,18 @@ pub enum Visible {
 #[derive(Clone, Default)]
 pub struct HostModel {
     pub rtt: Arc<Rtt>,
+    /// Lock-free window focus state updated by the UI and read by `bring_up`.
+    pub window_focus: Arc<WindowFocus>,
     /// Data tickets a switch fetched for panes it is opening (`bring_up`), handed to each
     /// pane as its worker starts so its first handshake waits on nothing else.
     pub early_tickets: HashMap<String, (String, Instant)>,
+    /// Lone-pane sizes `bring_up` sent for opening panes, seeded onto the new worker and
+    /// `Model::seeded_size` so a matching first-layout resize is skipped.
+    pub early_sizes: HashMap<String, (u16, u16, u16, u16)>,
+    /// Taken once by the UI: blocks `bring_up` claimed in a switch for the current focus period.
+    pub bring_up_claimed: Vec<BringUpClaim>,
+    /// Taken once by the UI: settled claim outcomes from `HostCommand::Claim` and `bring_up`.
+    pub claim_results: Vec<ClaimResult>,
     /// Setup problems from the last read-only SSH lookup.
     pub ssh_problem: Option<crate::ssh::Problem>,
     pub visible: bool,
@@ -1020,6 +1092,10 @@ impl HostModel {
         self.program_resume.remove(block);
         self.program_resume_reading.remove(block);
         self.early_tickets.remove(block);
+        self.early_sizes.remove(block);
+        if let Some(conn) = self.terminals.get(block) {
+            conn.model.lock().expect("terminal model").early_ticket = None;
+        }
     }
 
     /// The block's terminal title while it's current. Shells rarely clear a title when the
@@ -1397,6 +1473,9 @@ pub enum HostCommand {
         /// Take size ownership of the panes shown, as the UI would right after: a switch
         /// claims them in the same round trip that opens them (`bring_up`).
         claim: bool,
+        /// The UI's focus generation when `claim` was decided; `bring_up` re-checks that the
+        /// window is still focused on this generation right before claiming or resizing.
+        focus_generation: Option<u64>,
         /// The grid a window with a single pane gets here (columns, rows, cell width and
         /// height in pixels), to size it in that round trip too.
         size: Option<(u16, u16, u16, u16)>,
@@ -1746,6 +1825,16 @@ pub struct HostConnection {
     pub commands: flume::Sender<HostCommand>,
     pub wake: flume::Receiver<()>,
 }
+impl HostConnection {
+    /// Update the live window focus state read by `bring_up` before sending `own_block`/`resize`.
+    pub fn set_window_focus(&self, focused: bool, generation: u64) {
+        self.model
+            .lock()
+            .expect("host model")
+            .window_focus
+            .set(focused, generation);
+    }
+}
 impl Drop for HostConnection {
     fn drop(&mut self) {
         let _ = self.commands.send(HostCommand::Shutdown);
@@ -1817,8 +1906,12 @@ impl Shared {
                 m.focus_history_result = None;
                 m.session_close_checks.clear();
                 m.early_tickets.clear();
+                m.early_sizes.clear();
+                m.bring_up_claimed.clear();
+                m.claim_results.clear();
                 self.dial.clear_spare();
             }
+            let epoch = m.connection_epoch;
             for terminal in m.terminals.values() {
                 let mut pane = terminal.model.lock().expect("terminal model");
                 if pane.control_connected != connected {
@@ -1827,6 +1920,9 @@ impl Shared {
                 }
                 if !connected {
                     pane.early_ticket = None;
+                    pane.seeded_size = None;
+                } else {
+                    pane.control_epoch = epoch;
                 }
                 pane.control_connected = connected;
             }
@@ -1860,7 +1956,11 @@ impl PaneShared {
     }
     /// A stream that ended or could not start: a pane still opening now shows the strip.
     fn failed(&self, status: impl Into<String>) {
-        self.update(|m| m.opening = false);
+        self.update(|m| {
+            m.opening = false;
+            m.opening_since = None;
+            m.early_ticket = None;
+        });
         self.status(status, false);
     }
 }
@@ -2506,6 +2606,8 @@ fn reconcile(
         workers.remove(&id);
         shared.update(|m| {
             m.terminals.remove(&id);
+            m.early_tickets.remove(&id);
+            m.early_sizes.remove(&id);
         });
     }
     let mut wanted: HashMap<String, (&str, _, u64)> = HashMap::new();
@@ -2562,6 +2664,7 @@ fn reconcile(
             }
             None => {}
         }
+        let seeded = model.early_sizes.get(&id).copied();
         let state = Arc::new(Mutex::new(Model {
             rtt: model.rtt.clone(),
             status: "Restoring terminal…".into(),
@@ -2569,12 +2672,16 @@ fn reconcile(
             block: id.clone(),
             owner: block.owner.as_deref() == Some(&model.client_id),
             control_connected: model.connected,
+            control_epoch: model.connection_epoch,
             opening: true,
+            opening_since: Some(Instant::now()),
             early_ticket: model.early_tickets.get(&id).cloned(),
+            seeded_size: seeded.map(|(cols, rows, _, _)| (cols, rows)),
             ..Default::default()
         }));
         shared.update(|m| {
             m.early_tickets.remove(&id);
+            m.early_sizes.remove(&id);
         });
         let (wake, receiver) = flume::bounded(1);
         let connection = Connection {
@@ -2606,7 +2713,7 @@ fn reconcile(
                 session: session_id.to_owned(),
                 commands,
                 task,
-                size: None,
+                size: seeded,
             },
         );
     }
@@ -3395,6 +3502,9 @@ async fn run_host(
                 }
                 m.connection_epoch += 1;
                 m.early_tickets.clear();
+                m.early_sizes.clear();
+                m.bring_up_claimed.clear();
+                m.claim_results.clear();
                 shared.dial.clear_spare();
                 m.themes_unsupported = false;
                 m.performs.clear();
@@ -4468,7 +4578,16 @@ async fn run_host(
                         )
                         .await;
                         if let Some(id) = navigation {
-                            shared.update(|m| m.navigation_result = Some((id, outcome.is_ok())));
+                            if outcome.is_err() {
+                                shared.dial.clear_spare();
+                            }
+                            shared.update(|m| {
+                                if outcome.is_err() {
+                                    m.early_tickets.clear();
+                                    m.early_sizes.clear();
+                                }
+                                m.navigation_result = Some((id, outcome.is_ok()));
+                            });
                         }
                         let effect = match outcome {
                             Ok(effect) => effect,
@@ -5121,23 +5240,48 @@ async fn reselect(
     Ok(())
 }
 
+/// Whether `session`'s target tab has at least one visible terminal pane without a running worker.
+fn has_opening_panes(
+    shared: &Shared,
+    workers: &HashMap<String, PaneWorker>,
+    session: &str,
+    window: Option<&str>,
+) -> bool {
+    let m = shared.model.lock().expect("host model");
+    let Some(window) = window
+        .and_then(|w| m.window_in(session, Some(w)))
+        .or_else(|| m.window_of(session))
+    else {
+        return false;
+    };
+    window.layers.iter().any(|layer| {
+        layer.blocks.iter().any(|b| {
+            b.creator_name.as_deref() == Some("com.superlogical.terminal")
+                && b.block_id.as_deref().is_some_and(|id| {
+                    crate::layout::block_visible(window, layer, id) && !workers.contains_key(id)
+                })
+        })
+    })
+}
+
 /// `reselect` right after an attach on API 19 and newer: the attach's view is current, so the
-/// `session.view` that records the visit in focus history is sent without waiting for it.
+/// `session.view` that records the visit in focus history is sent detached and its receiver is
+/// kept so `NotFound`/`Conflict` still triggers `refresh` after `bring_up` finishes.
 async fn reselect_recorded(
     control: &mut Client,
     shared: &Shared,
     state: &mut ControlState,
     sweep: &mut status_sweep::Reader,
     session: &str,
-) -> Result<()> {
+) -> Result<Option<tokio::sync::oneshot::Receiver<String>>> {
     match align_server_window(control, shared, state, sweep, session).await {
-        Ok(true) => Ok(()),
+        Ok(true) => Ok(None),
         Ok(false) => {
-            control
+            let reply = control
                 .transport()
                 .detach("session.view", json!({ "session_id": session }))
                 .await?;
-            Ok(())
+            Ok(Some(reply))
         }
         Err(error)
             if matches!(
@@ -5147,7 +5291,8 @@ async fn reselect_recorded(
                 ))
             ) =>
         {
-            refresh(control, shared, state, sweep, session).await
+            refresh(control, shared, state, sweep, session).await?;
+            Ok(None)
         }
         Err(error) => Err(error),
     }
@@ -5169,22 +5314,27 @@ async fn bring_up(
         session,
         window,
         claim,
+        focus_generation,
         size,
     } = arrival;
-    let (claim, blocks, themable, lone_tiled): (bool, Vec<String>, Vec<bool>, bool) = {
+    let (epoch, client_id, window_id, claim, blocks, already_ours, lone_tiled) = {
         let m = shared.model.lock().expect("host model");
-        // Experimental workspace slots only request unowned panes; never take ownership here.
-        let claim = claim && m.visible_windows.is_empty();
+        // Re-check live window focus right before claiming/resizing, and never take ownership
+        // in experimental workspace-slot mode.
+        let still_focused = focus_generation.is_none_or(|g| m.window_focus.matches(g));
+        let claim = claim && still_focused && m.visible_windows.is_empty();
         let Some(window) = window
             .and_then(|w| m.window_in(session, Some(w)))
             .or_else(|| m.window_of(session))
         else {
+            drop(m);
+            shared.dial.clear_spare();
             return Ok(());
         };
         let mut visible_total = 0usize;
         let mut sole_tiled_unzoomed = !crate::layout::any_zoomed(window);
         let mut blocks = Vec::new();
-        let mut themable = Vec::new();
+        let mut already_ours = Vec::new();
         for layer in &window.layers {
             for b in &layer.blocks {
                 let Some(id) = b.block_id.as_ref() else {
@@ -5202,18 +5352,22 @@ async fn bring_up(
                 {
                     let ours = b.owner.as_deref().is_none_or(|o| o == m.client_id);
                     blocks.push(id.clone());
-                    themable.push(claim || ours);
+                    already_ours.push(ours);
                 }
             }
         }
         (
+            m.connection_epoch,
+            m.client_id.clone(),
+            window.window_id.clone(),
             claim,
             blocks,
-            themable,
+            already_ours,
             visible_total == 1 && sole_tiled_unzoomed,
         )
     };
     if blocks.is_empty() {
+        shared.dial.clear_spare();
         return Ok(());
     }
     let started = Instant::now();
@@ -5231,6 +5385,7 @@ async fn bring_up(
     };
     // Sized now, after the claim and before the snapshot: one unzoomed tiled pane where the UI
     // shows one.
+    let mut sized: Option<(String, (u16, u16, u16, u16))> = None;
     if claim
         && lone_tiled
         && let (Some((cols, rows, w, h)), [block]) = (size, blocks.as_slice())
@@ -5241,6 +5396,7 @@ async fn bring_up(
             json!({"session_id":session,"block_id":block,"args":args}),
         )
         .await?;
+        sized = Some((block.clone(), (cols, rows, w, h)));
     }
     let mut themes = Vec::new();
     if let Some(theme) = theme
@@ -5252,17 +5408,17 @@ async fn bring_up(
         } else {
             1
         };
-        for (block, _) in blocks
+        for (block, ours) in blocks
             .iter()
-            .zip(&themable)
-            .filter(|(_, ok)| **ok)
+            .zip(&already_ours)
+            .filter(|(_, ours)| claim || **ours)
             .take(limit)
         {
             if state.themed.get(block) == Some(theme) {
                 continue;
             }
             let request = theme.clone().on(session.to_owned(), block.clone());
-            themes.push((block, pipe.detach(SetTheme::NAME, request).await?));
+            themes.push((block, *ours, pipe.detach(SetTheme::NAME, request).await?));
         }
     }
     let connect = |block: &str| json!({"session_id":session,"block_id":block,"data_ref_id":"terminal","subprotocol":wire::PROTOCOL});
@@ -5307,8 +5463,58 @@ async fn bring_up(
             Some((block, (token, expires)))
         })
         .collect();
-    shared.update(|m| m.early_tickets.extend(early));
-    for (block, mut reply) in themes {
+    let now = Instant::now();
+    shared.update(|m| {
+        m.early_tickets.retain(|_, (_, expires)| now < *expires);
+        m.early_tickets.extend(early);
+    });
+    // Settle the claim outcome before recording themes or seeded sizes: a deferred theme or
+    // resize for a non-owner must not be treated as applied.
+    let mut owned_after = HashSet::new();
+    if let Some(mut reply) = claimed {
+        let outcome = match reply.try_recv() {
+            Ok(text) => match transport::detached_result::<Value>(&text) {
+                Ok(result) => {
+                    shared.update(|m| {
+                        for b in result["blocks"].as_array().into_iter().flatten() {
+                            if let Some(id) = b["block_id"].as_str() {
+                                let owner = b["owner"].as_str();
+                                m.set_owner(id, owner);
+                                if owner == Some(client_id.as_str()) {
+                                    owned_after.insert(id.to_owned());
+                                }
+                            }
+                        }
+                    });
+                    ClaimOutcome::Answered
+                }
+                Err(_) => ClaimOutcome::Refused,
+            },
+            Err(_) => ClaimOutcome::Pending,
+        };
+        shared.update(|m| {
+            m.bring_up_claimed.push(BringUpClaim {
+                epoch,
+                focus_generation,
+                session: session.to_owned(),
+                window: window_id.clone(),
+                blocks: blocks.clone(),
+            });
+            m.claim_results.push(ClaimResult {
+                epoch,
+                blocks: blocks.clone(),
+                outcome,
+            });
+        });
+    }
+    if let Some((block, dims)) = sized
+        && owned_after.contains(&block)
+    {
+        shared.update(|m| {
+            m.early_sizes.insert(block, dims);
+        });
+    }
+    for (block, ours, mut reply) in themes {
         match reply
             .try_recv()
             .ok()
@@ -5316,10 +5522,12 @@ async fn bring_up(
         {
             Some(Ok(_)) => {
                 state.theme_set_supported = Some(true);
-                shared.update(|m| m.theme_declared = true);
-                state
-                    .themed
-                    .insert(block.clone(), theme.expect("themed").clone());
+                if ours || owned_after.contains(block) {
+                    shared.update(|m| m.theme_declared = true);
+                    state
+                        .themed
+                        .insert(block.clone(), theme.expect("themed").clone());
+                }
             }
             Some(Err(rexrs::Error::Api(
                 rexrs::ApiError::MethodNotFound { .. } | rexrs::ApiError::NotSupported { .. },
@@ -5336,18 +5544,6 @@ async fn bring_up(
             _ => {}
         }
     }
-    if let Some(mut reply) = claimed
-        && let Ok(text) = reply.try_recv()
-        && let Ok(result) = transport::detached_result::<Value>(&text)
-    {
-        shared.update(|m| {
-            for b in result["blocks"].as_array().into_iter().flatten() {
-                if let Some(id) = b["block_id"].as_str() {
-                    m.set_owner(id, b["owner"].as_str());
-                }
-            }
-        });
-    }
     Ok(())
 }
 
@@ -5356,6 +5552,7 @@ struct Arrival<'a> {
     session: &'a str,
     window: Option<&'a str>,
     claim: bool,
+    focus_generation: Option<u64>,
     size: Option<(u16, u16, u16, u16)>,
 }
 
@@ -5672,27 +5869,45 @@ async fn handle_command(
             if blocks.is_empty() {
                 return Ok(CommandEffect::Full);
             }
-            let Ok(result) = request(
+            let epoch = shared.model.lock().expect("host model").connection_epoch;
+            let result = request(
                 control,
                 "session.own_block",
                 json!({"session_id":session,"block_ids":blocks,"mode":mode.wire()}),
             )
-            .await
-            else {
-                return Ok(CommandEffect::Full);
-            };
-            shared.update(|m| {
-                for b in result["blocks"].as_array().into_iter().flatten() {
-                    if let Some(id) = b["block_id"].as_str() {
-                        m.set_owner(id, b["owner"].as_str());
-                    }
+            .await;
+            match result {
+                Ok(result) => {
+                    shared.update(|m| {
+                        for b in result["blocks"].as_array().into_iter().flatten() {
+                            if let Some(id) = b["block_id"].as_str() {
+                                m.set_owner(id, b["owner"].as_str());
+                            }
+                        }
+                        m.claim_results.push(ClaimResult {
+                            epoch,
+                            blocks,
+                            outcome: ClaimOutcome::Answered,
+                        });
+                    });
                 }
-            });
+                Err(_) => {
+                    shared.update(|m| {
+                        m.claim_results.push(ClaimResult {
+                            epoch,
+                            blocks,
+                            outcome: ClaimOutcome::Refused,
+                        });
+                    });
+                    return Ok(CommandEffect::Full);
+                }
+            }
         }
         HostCommand::Navigate {
             session,
             window,
             claim,
+            focus_generation,
             size,
             ..
         } => {
@@ -5718,11 +5933,9 @@ async fn handle_command(
                 if terminal {
                     shared.dial.predial(endpoint, "/api/data", wire::PROTOCOL);
                 }
-                if let Err(error) = attach(control, shared, state, sweep, &session).await {
-                    shared.dial.clear_spare();
-                    return Err(error);
-                }
+                attach(control, shared, state, sweep, &session).await?;
             }
+            let mut recorded_view = None;
             if let Some(window) = &window {
                 // Another client may have created and focused a tab or session before
                 // its event reaches us. Always confirm the named tab and record the visit.
@@ -5748,9 +5961,14 @@ async fn handle_command(
                 {
                     refresh(control, shared, state, sweep, &session).await?;
                 }
-            } else if switching && needs_attach && api19 {
-                // The attach just read the view; the read that records the visit needs no wait.
-                reselect_recorded(control, shared, state, sweep, &session).await?;
+            } else if switching
+                && needs_attach
+                && api19
+                && has_opening_panes(shared, workers, &session, None)
+            {
+                // The attach just read the view; pipeline the focus-history read with `bring_up`
+                // and check its reply right after.
+                recorded_view = reselect_recorded(control, shared, state, sweep, &session).await?;
             } else if switching {
                 reselect(control, shared, state, sweep, &session, api19).await?;
             }
@@ -5760,9 +5978,18 @@ async fn handle_command(
                     session: &session,
                     window: window.as_deref(),
                     claim,
+                    focus_generation,
                     size,
                 };
                 bring_up(control, shared, state, workers, pane, theme.as_ref()).await?;
+            }
+            if let Some(mut reply) = recorded_view
+                && let Ok(text) = reply.try_recv()
+                && let Err(rexrs::Error::Api(
+                    rexrs::ApiError::NotFound { .. } | rexrs::ApiError::Conflict { .. },
+                )) = transport::detached_result::<Value>(&text)
+            {
+                refresh(control, shared, state, sweep, &session).await?;
             }
             shared.update(|m| {
                 m.background_views.remove(&session);
@@ -6632,7 +6859,7 @@ async fn run_data(
                                 if ended > m.copy_ended_epoch {
                                     m.copy_ended_epoch = ended;
                                 }
-                                if !m.connected { m.connected = true; m.opening = false; m.status = "Live · snapshot restored".into(); transitioned = true; }
+                                if !m.connected { m.connected = true; m.opening = false; m.opening_since = None; m.status = "Live · snapshot restored".into(); transitioned = true; }
                                 if let Some(code) = stream.exit_code { m.status = format!("Process exited · {code}"); }
                             });
                             if transitioned { shared.host_wake.notify(); }
@@ -6651,6 +6878,7 @@ async fn run_data(
                     .downcast_ref::<wire::DataClosed>()
                     .is_some_and(|closed| closed.code == Some(4000))
                 {
+                    shared.update(|m| m.closed_on_server = true);
                     shared.failed("Terminal closed on the server");
                     return;
                 }

@@ -836,6 +836,7 @@ fn a_pane_opening_on_a_disconnected_host_still_shows_the_strip() {
         m.connected = false;
         m.control_connected = false;
         m.opening = true;
+        m.opening_since = Some(std::time::Instant::now());
         m.status = "Restoring terminal…".into();
     }
     let mut rt = runtime_at(ws, (1200., 800.));
@@ -843,5 +844,59 @@ fn a_pane_opening_on_a_disconnected_host_still_shows_the_strip() {
     assert!(
         has(&rt, "strip-action:block:b"),
         "disconnected host shows strip even while pane is still opening"
+    );
+    assert!(
+        super::super::title_row::has_strip(&rt.state),
+        "title_row::has_strip follows the same rule as panes::strip_in"
+    );
+}
+
+/// Opening grace expires after `OPENING_GRACE` (~2 s) and `title_row::has_strip` agrees with
+/// `panes::strip_in` before and after expiry.
+#[test]
+fn opening_grace_expires_and_title_row_uses_shared_strip_rule() {
+    let (mut ws, _host) = tabbed_workspace("single");
+    let (sender, _sent) = flume::unbounded();
+    framed_terminal(&mut ws, "block:a", &sender, b"$ prompt");
+    let now = std::time::Instant::now();
+    {
+        let mut m = ws.terminals[&ws.term_key("block:a")]
+            .connection
+            .model
+            .lock()
+            .unwrap();
+        m.connected = false;
+        m.control_connected = true;
+        m.opening = true;
+        m.opening_since = Some(now);
+        m.status = "Restoring terminal…".into();
+    }
+    let mut rt = runtime_at(ws, (1200., 800.));
+    settle(&mut rt);
+    assert!(!has(&rt, "strip-action:block:a"));
+    assert!(
+        !super::super::title_row::has_strip(&rt.state),
+        "title_row hides strip during healthy first open"
+    );
+    // Simulate a stuck ticket past OPENING_GRACE.
+    rt.update(|s, _| {
+        let key = s.term_key("block:a");
+        s.terminals[&key]
+            .connection
+            .model
+            .lock()
+            .unwrap()
+            .opening_since =
+            Some(now - rex_rune::connection::OPENING_GRACE - std::time::Duration::from_millis(50));
+        assert!(s.terminals.get_mut(&key).unwrap().expire_opening(now));
+    });
+    settle(&mut rt);
+    assert!(
+        has(&rt, "strip-action:block:a"),
+        "stuck opening pane shows strip once grace elapses"
+    );
+    assert!(
+        super::super::title_row::has_strip(&rt.state),
+        "title_row shows strip once opening grace elapses"
     );
 }

@@ -359,6 +359,7 @@ impl Workspace {
         }
         let claim = self.navigation_should_claim(host, &visit.session, visit.window.as_deref());
         let epoch = Some(self.hosts[host].model.connection_epoch);
+        let focus_generation = claim.then_some(self.focus_generation);
         let size = claim.then(|| self.single_pane_grid(host)).flatten();
         if self.hosts[host]
             .connection
@@ -370,6 +371,7 @@ impl Workspace {
                 session: visit.session,
                 window: visit.window,
                 claim,
+                focus_generation,
                 size,
             })
             .is_err()

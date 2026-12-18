@@ -182,10 +182,17 @@ pub struct Workspace {
     pub next_fetch_id: u64,
     /// Panes this window has taken size ownership of since it last came forward.
     pub claimed: HashSet<(HostId, String)>,
-    /// When each claim went out, for panes whose terminal arrives after it.
-    pub claims_sent: HashMap<(HostId, String), std::time::Instant>,
+    /// Tabs `(host, session, window_id)` this window has already claimed in the current focus
+    /// period, tracked independently of cached views so a reconnect does not re-claim them.
+    pub claimed_tabs: HashSet<(HostId, String, String)>,
+    /// Unanswered claims sent on the current connection epoch, for panes whose terminal
+    /// arrives after the claim.
+    pub claims_sent: HashMap<(HostId, String), super::term::PendingClaim>,
     pub handle: AppHandle<Workspace>,
     pub window_focused: bool,
+    /// Monotonic counter incremented on every `window_focus` transition, mirrored to host
+    /// workers via `WindowFocus` so a queued `Navigate` observes blur before claiming.
+    pub focus_generation: u64,
     /// Whether Rex draws the window's frame (`platform::chrome`): its own window buttons and
     /// resize bands. Headless tests draw it on every platform unless they turn it off.
     pub own_frame: bool,
@@ -529,11 +536,13 @@ impl Workspace {
             remote_mutes: Vec::new(),
             next_fetch_id: 0,
             claimed: HashSet::new(),
+            claimed_tabs: HashSet::new(),
             claims_sent: HashMap::new(),
             handle,
             // Rune reports an already focused window at creation, but a background
             // window can receive no focus event at all until it comes forward.
             window_focused: false,
+            focus_generation: 0,
             own_frame: cfg!(test) || super::platform::chrome::OWN_FRAME,
             window_buttons: Default::default(),
             window_state: Default::default(),
@@ -722,6 +731,7 @@ impl Workspace {
             host.prompts,
             self.tailnet_relay.dial_for(&host.endpoint),
         );
+        connection.set_window_focus(self.window_focused, self.focus_generation);
         let _ = connection
             .commands
             .send(HostCommand::Keymap(Box::new(self.keymap_declaration())));
@@ -773,6 +783,8 @@ impl Workspace {
         }
         self.terminals.retain(|(host, _), _| *host != id);
         self.claimed.retain(|(host, _)| *host != id);
+        self.claimed_tabs.retain(|(host, _, _)| *host != id);
+        self.claims_sent.retain(|(host, _), _| *host != id);
         self.tab_states.retain(|(host, _), _| *host != id);
         self.unseen_done.retain(|(host, _)| *host != id);
         self.unseen_bells.retain(|(host, _)| *host != id);
@@ -924,7 +936,10 @@ impl Workspace {
         let activity_selection = self.activity_selection();
         let id = self.hosts[index].id;
         let old_session = self.hosts[index].model.selected.clone();
+        let old_epoch = self.hosts[index].model.connection_epoch;
         let config_reloads;
+        let bring_up_claimed;
+        let claim_results;
         let (
             mut model,
             notices,
@@ -960,6 +975,8 @@ impl Workspace {
             let view_fetches = std::mem::take(&mut shared.view_fetches);
             let session_close_checks = std::mem::take(&mut shared.session_close_checks);
             config_reloads = std::mem::take(&mut shared.config_reloads);
+            bring_up_claimed = std::mem::take(&mut shared.bring_up_claimed);
+            claim_results = std::mem::take(&mut shared.claim_results);
             let mut cloned = shared.clone();
             cloned.prompt_events.clear();
             (
@@ -975,6 +992,65 @@ impl Workspace {
                 session_close_checks,
             )
         };
+        if !model.connected || model.connection_epoch != old_epoch {
+            self.claims_sent.retain(|(host, _), c| {
+                *host != id || (model.connected && c.epoch == model.connection_epoch)
+            });
+            for ((host, _), term) in self.terminals.iter_mut() {
+                if *host == id
+                    && (!model.connected
+                        || term
+                            .pending_claim
+                            .is_some_and(|c| c.epoch != model.connection_epoch))
+                {
+                    term.pending_claim = None;
+                }
+            }
+        }
+        if self.window_focused {
+            for claim in bring_up_claimed {
+                if claim.epoch == model.connection_epoch
+                    && claim
+                        .focus_generation
+                        .is_none_or(|g| g == self.focus_generation)
+                {
+                    for block in claim.blocks {
+                        self.claimed.insert((id, block));
+                    }
+                    if let Some(window) = claim.window {
+                        self.claimed_tabs.insert((id, claim.session, window));
+                    }
+                }
+            }
+        }
+        for result in claim_results {
+            if !model.connected || result.epoch != model.connection_epoch {
+                continue;
+            }
+            match result.outcome {
+                rex_rune::connection::ClaimOutcome::Answered
+                | rex_rune::connection::ClaimOutcome::Refused => {
+                    for block in &result.blocks {
+                        let key = (id, block.clone());
+                        if self
+                            .claims_sent
+                            .get(&key)
+                            .is_some_and(|c| c.epoch == result.epoch)
+                        {
+                            self.claims_sent.remove(&key);
+                        }
+                        if let Some(term) = self.terminals.get_mut(&key)
+                            && term.pending_claim.is_some_and(|c| c.epoch == result.epoch)
+                        {
+                            term.pending_claim = None;
+                        }
+                    }
+                }
+                rex_rune::connection::ClaimOutcome::Pending => {
+                    self.note_claims(id, result.epoch, &result.blocks);
+                }
+            }
+        }
         for outcome in config_reloads {
             self.config_reload_ended(index, outcome);
         }
@@ -999,17 +1075,42 @@ impl Workspace {
                     })
                     .expect("terminal wake thread");
                 let mut term = Term::new(connection.clone());
-                if connection.model.lock().expect("terminal model").opening {
-                    term.claim_sent = self.claims_sent.get(&key).copied();
+                let (opening, connected, owner) = {
+                    let m = connection.model.lock().expect("terminal model");
+                    (m.opening, m.connected, m.owner)
+                };
+                if connected || owner {
+                    self.claims_sent.remove(&key);
+                } else if opening
+                    && let Some(claim) = self.claims_sent.get(&key).copied()
+                    && !claim.answered
+                    && claim.epoch == model.connection_epoch
+                {
+                    term.pending_claim = Some(claim);
                 }
                 term.set_cursor_style(self.settings.terminal.cursor_style.shape());
                 term.set_local_echo(self.settings.terminal.local_echo);
                 term.cache_images(self.images.as_ref());
                 self.terminals.insert(key, term);
+            } else if connection.model.lock().expect("terminal model").connected {
+                // Once the pane goes live, no future Term recreation needs the pre-open entry.
+                self.claims_sent.remove(&key);
             }
         }
         self.terminals
             .retain(|(host, block), _| *host != id || model.terminals.contains_key(block));
+        // Forget pending claims for blocks that closed or vanished from this host's views.
+        self.claims_sent.retain(|(host, block), _| {
+            *host != id
+                || model.terminals.contains_key(block)
+                || model.views.values().any(|v| {
+                    v.windows
+                        .iter()
+                        .flat_map(|w| &w.layers)
+                        .flat_map(|l| &l.blocks)
+                        .any(|b| b.block_id.as_deref() == Some(block.as_str()))
+                })
+        });
         let endpoint = &self.settings.hosts[index].endpoint;
         let remembers = self.launch_endpoint.as_ref() != Some(endpoint);
         let changed_session =
@@ -1264,9 +1365,16 @@ impl Workspace {
         }
         self.claim_visible();
         let cell = self.metrics().cell;
-        for ((host, _), term) in self.terminals.iter_mut() {
-            if *host == id {
-                term.resize_if_owner(cell);
+        let host_keys: Vec<_> = self
+            .terminals
+            .keys()
+            .filter(|(host, _)| *host == id)
+            .cloned()
+            .collect();
+        for key in host_keys {
+            let visible_focused = self.pane_visible_in_focused_window(&key);
+            if let Some(term) = self.terminals.get_mut(&key) {
+                term.resize_if_owner(cell, visible_focused);
             }
         }
         self.sync_prefetch();
@@ -1308,9 +1416,10 @@ impl Workspace {
                 }
             }
             for (host, id, session, blocks) in requests {
+                let epoch = self.hosts[host].model.connection_epoch;
                 self.claimed
                     .extend(blocks.iter().map(|block| (id, block.clone())));
-                self.note_claims(id, &blocks);
+                self.note_claims(id, epoch, &blocks);
                 self.send(
                     host,
                     HostCommand::Claim {
@@ -1328,28 +1437,28 @@ impl Workspace {
         };
         let Some(window) = model.window() else { return };
         let id = self.hosts[self.active].id;
-        let mut blocks = Vec::new();
-        for block in window.layers.iter().flat_map(|l| &l.blocks) {
-            let Some(block_id) = block.block_id.as_ref() else {
-                continue;
-            };
-            if !self.claimed.insert((id, block_id.clone())) {
-                continue;
-            }
-            // A switch already took the panes it opened (`HostCommand::Navigate::claim`).
-            // Still record them in `self.claimed` so another client taking them later in
-            // this focus period does not trigger a reclaim.
-            if !model.client_id.is_empty()
-                && block.owner.as_deref() == Some(model.client_id.as_str())
-            {
-                continue;
-            }
-            blocks.push(block_id.clone());
+        let epoch = model.connection_epoch;
+        let window_id = window.window_id.clone();
+        // Keep exact K4 one-Claim-per-block-per-focus-period semantics: only blocks already
+        // recorded in `self.claimed` (by an earlier `claim_visible` or by `bring_up_claimed`
+        // for this focus period) are skipped, never because a cached view says `owner == us`.
+        let blocks: Vec<String> = window
+            .layers
+            .iter()
+            .flat_map(|l| &l.blocks)
+            .filter_map(|b| b.block_id.clone())
+            .filter(|b| !self.claimed.contains(&(id, b.clone())))
+            .collect();
+        if let Some(window_id) = window_id {
+            self.claimed_tabs.insert((id, session.clone(), window_id));
         }
         if blocks.is_empty() {
             return;
         }
-        self.note_claims(id, &blocks);
+        for b in &blocks {
+            self.claimed.insert((id, b.clone()));
+        }
+        self.note_claims(id, epoch, &blocks);
         self.send(
             self.active,
             HostCommand::Claim {
@@ -1363,7 +1472,7 @@ impl Workspace {
     /// Whether a foreground navigation to `session`/`window` on `host` should pipeline a
     /// `session.own_block` claim: only when `claim_visible` would claim (focused ordinary
     /// window, not workspace slots, and not returning to a tab already claimed in this
-    /// focus period).
+    /// focus period, even if its view was dropped by a reconnect).
     pub(super) fn navigation_should_claim(
         &self,
         host: usize,
@@ -1375,6 +1484,23 @@ impl Workspace {
         }
         let id = self.hosts[host].id;
         let model = &self.hosts[host].model;
+        let resolved_window = window
+            .or_else(|| model.active_window_id(session))
+            .or_else(|| model.local_tabs.get(session).map(|t| t.window_id.as_str()));
+        if let Some(w) = resolved_window {
+            if self
+                .claimed_tabs
+                .contains(&(id, session.to_owned(), w.to_owned()))
+            {
+                return false;
+            }
+        } else if self
+            .claimed_tabs
+            .iter()
+            .any(|(h, s, _)| *h == id && s == session)
+        {
+            return false;
+        }
         let target = window
             .and_then(|w| model.window_in(session, Some(w)))
             .or_else(|| model.window_of(session));
@@ -1385,6 +1511,41 @@ impl Workspace {
                 b.block_id
                     .as_deref()
                     .is_some_and(|block| self.claimed.contains(&(id, block.to_owned())))
+            })
+        })
+    }
+
+    /// Whether `key` is a visible pane in the currently focused window (ordinary active tab or
+    /// visible workspace slot), gating pre-stream `Term::resize_if_owner`.
+    pub(super) fn pane_visible_in_focused_window(&self, key: &(HostId, String)) -> bool {
+        if !self.window_focused {
+            return false;
+        }
+        if self.slots.in_workspace() {
+            return self.slots.leaves.iter().any(|slot| {
+                slot.host == key.0
+                    && self
+                        .slot_ctx(Some(slot.id))
+                        .and_then(|cx| cx.window)
+                        .is_some_and(|w| {
+                            w.layers.iter().any(|l| {
+                                l.blocks
+                                    .iter()
+                                    .any(|b| b.block_id.as_deref() == Some(key.1.as_str()))
+                                    && rex_rune::layout::block_visible(w, l, &key.1)
+                            })
+                        })
+            });
+        }
+        let Some(host) = self.hosts.get(self.active).filter(|h| h.id == key.0) else {
+            return false;
+        };
+        host.model.window().is_some_and(|w| {
+            w.layers.iter().any(|l| {
+                l.blocks
+                    .iter()
+                    .any(|b| b.block_id.as_deref() == Some(key.1.as_str()))
+                    && rex_rune::layout::block_visible(w, l, &key.1)
             })
         })
     }
@@ -1422,26 +1583,33 @@ impl Workspace {
         Some((cols, rows, cell.0.ceil() as u16, cell.1.ceil() as u16))
     }
 
-    /// Marks the panes a claim just went out for, so each one still opening holds its first
-    /// frame for the claim's answer and the resize after it (`Status::claiming`). A pane on
-    /// screen keeps drawing: focus claims again every pane it shows.
-    fn note_claims(&mut self, host: HostId, blocks: &[String]) {
+    /// Marks the panes a claim just went out for on `epoch`, so each one still opening holds
+    /// its first frame for the claim's answer and the resize after it (`Status::claiming`). A
+    /// pane already live keeps drawing: focus claims again every pane it shows.
+    fn note_claims(&mut self, host: HostId, epoch: u64, blocks: &[String]) {
         let now = std::time::Instant::now();
-        self.claims_sent
-            .retain(|_, sent| now.duration_since(*sent) < std::time::Duration::from_secs(5));
+        self.claims_sent.retain(|_, claim| {
+            !claim.answered && now.duration_since(claim.sent) < std::time::Duration::from_secs(5)
+        });
+        let pending = super::term::PendingClaim {
+            epoch,
+            sent: now,
+            answered: false,
+        };
         for block in blocks {
             let key = (host, block.clone());
-            if let Some(term) = self.terminals.get_mut(&key)
-                && term
-                    .connection
-                    .model
-                    .lock()
-                    .expect("terminal model")
-                    .opening
-            {
-                term.claim_sent = Some(now);
+            let mut is_live = false;
+            if let Some(term) = self.terminals.get_mut(&key) {
+                let m = term.connection.model.lock().expect("terminal model");
+                is_live = m.connected;
+                if m.opening && !m.connected {
+                    drop(m);
+                    term.pending_claim = Some(pending);
+                }
             }
-            self.claims_sent.insert(key, now);
+            if !is_live {
+                self.claims_sent.insert(key, pending);
+            }
         }
     }
 
@@ -1471,6 +1639,11 @@ impl Workspace {
 
     pub fn window_focus(&mut self, focused: bool) {
         self.window_focused = focused;
+        self.focus_generation = self.focus_generation.wrapping_add(1);
+        for host in &self.hosts {
+            host.connection
+                .set_window_focus(focused, self.focus_generation);
+        }
         self.sync_presence();
         self.bindings.sequence.clear();
         if focused {
@@ -1478,6 +1651,8 @@ impl Workspace {
             self.reload_shortcuts();
             self.check_compositing();
         } else {
+            self.claimed.clear();
+            self.claimed_tabs.clear();
             self.bindings.consumed.clear();
             self.forwarded.clear();
             self.held_option = OptionSides::NEITHER;
@@ -1500,6 +1675,7 @@ impl Workspace {
         }
         if focused {
             self.claimed.clear();
+            self.claimed_tabs.clear();
             self.claim_visible();
             // Seeing the tab on screen can take its row out of an open Activity list.
             let selection = self.activity_selection();
@@ -1697,11 +1873,12 @@ impl Workspace {
     pub fn refresh_terminal(&mut self, key: &(HostId, String)) {
         let cell = self.metrics().cell;
         let forced = self.settings.terminal.cursor_force;
+        let visible_focused = self.pane_visible_in_focused_window(key);
         if let Some(term) = self.terminals.get_mut(key) {
             let cursor = term.cursor_mark();
             term.refresh();
             term.cache_images(self.images.as_ref());
-            term.resize_if_owner(cell);
+            term.resize_if_owner(cell, visible_focused);
             // Activity at the cursor, or a cursor that no longer blinks, is drawn at once.
             if term.cursor_mark() != cursor || !term.cursor_may_blink(forced, cell) {
                 self.cursor_touched(key);

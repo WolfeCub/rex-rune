@@ -712,6 +712,7 @@ async fn dependent_operations_wait_behind_held_keys() {
                 session: SESSION.into(),
                 window: Some("w1".into()),
                 claim: false,
+                focus_generation: None,
                 size: None,
                 deadline,
             },

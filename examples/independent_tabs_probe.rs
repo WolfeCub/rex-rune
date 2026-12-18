@@ -99,6 +99,7 @@ fn navigate(host: &HostConnection, id: u64, session: &str, window: &str) -> Resu
         session: session.into(),
         window: Some(window.into()),
         claim: false,
+        focus_generation: None,
         size: None,
     })?;
     wait(host, "navigation", |m| {

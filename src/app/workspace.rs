@@ -933,6 +933,7 @@ impl Workspace {
             shared_writes,
             view_fetches,
             session_close_checks,
+            auto_close,
         ) = {
             let mut shared = self.hosts[index]
                 .connection
@@ -956,6 +957,7 @@ impl Workspace {
             let shared_writes = std::mem::take(&mut shared.shared_writes);
             let view_fetches = std::mem::take(&mut shared.view_fetches);
             let session_close_checks = std::mem::take(&mut shared.session_close_checks);
+            let auto_close = shared.auto_close.take();
             config_reloads = std::mem::take(&mut shared.config_reloads);
             let mut cloned = shared.clone();
             cloned.prompt_events.clear();
@@ -970,6 +972,7 @@ impl Workspace {
                 shared_writes,
                 view_fetches,
                 session_close_checks,
+                auto_close,
             )
         };
         for outcome in config_reloads {
@@ -1113,6 +1116,9 @@ impl Workspace {
         }
         self.reconcile_copy_mode();
         self.reconcile_focus_history(index, tx);
+        if let Some(request) = auto_close {
+            self.finish_auto_close(index, request);
+        }
         for reply in session_close_checks {
             self.finish_session_close_check(index, reply, tx);
         }
@@ -2834,10 +2840,12 @@ impl Workspace {
         }
     }
 
-    /// Sends a person's close. Rex holds it for Undo close as long as the Undo Close time
-    /// limit says, or as long as `hold` asks when a close skipped its question (#223): that
-    /// close keeps its 10 minutes whatever the limit, because Undo close is its safety net.
-    /// With the limit Off nothing is held and the programs end at once.
+    /// Sends a person's close, or the auto-close of an empty windowless disposable session
+    /// (`undo_for_secs: Some(0)`, which sets no undo hold or `undo_until`). Rex holds a
+    /// person's close for Undo close as long as the Undo Close time limit says, or as long
+    /// as `hold` asks when a close skipped its question (#223): that close keeps its 10
+    /// minutes whatever the limit, because Undo close is its safety net. With the limit Off
+    /// nothing is held and the programs end at once.
     pub(super) fn send_close(&mut self, host: usize, kind: HumanClose, payload: Value, hold: Hold) {
         use rex_rune::connection::{
             DEFAULT_UNDO_CLOSE_SECS, UNDO_CLOSE_MIN_API_REVISION, UNDO_CLOSE_SECS_MIN_API_REVISION,
@@ -3197,6 +3205,42 @@ impl Workspace {
                 reply.blocks,
             );
         }
+    }
+
+    /// The one close for a disposable `-e`/`--exec` session whose launched command exited
+    /// and left its session with no blocks or windows. Sent through `send_close`, which
+    /// closes nothing but that empty, windowless session; no undo hold is asked for because
+    /// Rex holds undo only for a session with a window. Stale, advanced or changed state
+    /// sends nothing.
+    fn finish_auto_close(
+        &mut self,
+        index: usize,
+        request: rex_rune::connection::auto_close::CloseRequest,
+    ) {
+        let ready = {
+            let model = &self.hosts[index].model;
+            model.connected
+                && model.connection_epoch == request.epoch
+                && model
+                    .sessions
+                    .iter()
+                    .any(|session| session.session_id == request.session)
+                && model.views.get(&request.session).is_some_and(|view| {
+                    view.windows.is_empty() && view.revision == request.view_revision
+                })
+        };
+        if !ready {
+            return;
+        }
+        self.send_close(
+            index,
+            HumanClose::Session,
+            json!({"session_id": request.session}),
+            Hold {
+                epoch: Some(request.epoch),
+                undo_for_secs: Some(0),
+            },
+        );
     }
 
     fn confirm_session_close(&mut self, target: SessionTarget, blocks: Blocks) {

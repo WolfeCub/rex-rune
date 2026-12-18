@@ -63,7 +63,11 @@ pub fn user_id() -> String {
 pub fn glibc_version() -> Option<String> {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     {
-        let version = unsafe { std::ffi::CStr::from_ptr(libc::gnu_get_libc_version()) };
+        let version = unsafe { libc::gnu_get_libc_version() };
+        if version.is_null() {
+            return None;
+        }
+        let version = unsafe { std::ffi::CStr::from_ptr(version) };
         version.to_str().ok().map(str::to_owned)
     }
     #[cfg(not(all(target_os = "linux", target_env = "gnu")))]

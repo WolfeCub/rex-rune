@@ -54,9 +54,9 @@ and libraries. See [Nix packaging](nix.md).
 
 Rex Rune builds and runs on musl with the same command and the native libraries
 from [Requirements](#requirements) (on Alpine: `build-base`, `dbus-dev`,
-`fontconfig-dev`, `libx11-dev`, `libxcb-dev`, `libxcursor-dev`, `libxi-dev`,
-`libxkbcommon-dev`, `libxrandr-dev`, `linux-headers`, `mesa-dev`,
-`vulkan-loader-dev`, `wayland-dev` and `zig`). Two things differ from glibc:
+`fontconfig-dev`, `git`, `libx11-dev`, `libxcb-dev`, `libxcursor-dev`,
+`libxi-dev`, `libxkbcommon-dev`, `libxrandr-dev`, `linux-headers`, `mesa-dev`,
+`pkgconf`, `vulkan-loader-dev`, `wayland-dev` and `zig`). Two things differ from glibc:
 
 - Build with `RUSTFLAGS="-C target-feature=-crt-static"`. Rust links musl
   programs statically by default, and Rune loads Wayland, xkbcommon and

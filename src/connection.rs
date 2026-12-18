@@ -572,6 +572,8 @@ pub struct Model {
     /// The pane's first stream is still opening: nothing drawn yet and nothing failed. Set by
     /// the worker that creates the pane, cleared by its first frame or first failure.
     pub opening: bool,
+    /// A data ticket fetched for this pane before it started, and when it expires.
+    pub early_ticket: Option<(String, Instant)>,
 }
 
 #[derive(Clone)]
@@ -722,6 +724,9 @@ pub enum Visible {
 #[derive(Clone, Default)]
 pub struct HostModel {
     pub rtt: Arc<Rtt>,
+    /// Data tickets a switch fetched for panes it is opening (`bring_up`), handed to each
+    /// pane as its worker starts so its first handshake waits on nothing else.
+    pub early_tickets: HashMap<String, (String, Instant)>,
     /// Setup problems from the last read-only SSH lookup.
     pub ssh_problem: Option<crate::ssh::Problem>,
     pub visible: bool,
@@ -1385,6 +1390,12 @@ pub enum HostCommand {
         deadline: Instant,
         session: String,
         window: Option<String>,
+        /// Take size ownership of the panes shown, as the UI would right after: a switch
+        /// claims them in the same round trip that opens them (`bring_up`).
+        claim: bool,
+        /// The grid a window with a single pane gets here (columns, rows, cell width and
+        /// height in pixels), to size it in that round trip too.
+        size: Option<(u16, u16, u16, u16)>,
     },
     /// The sessions whose views to load in the background, for listing their tabs; empty
     /// stops loading.
@@ -2550,8 +2561,12 @@ fn reconcile(
             owner: block.owner.as_deref() == Some(&model.client_id),
             control_connected: model.connected,
             opening: true,
+            early_ticket: model.early_tickets.get(&id).cloned(),
             ..Default::default()
         }));
+        shared.update(|m| {
+            m.early_tickets.remove(&id);
+        });
         let (wake, receiver) = flume::bounded(1);
         let connection = Connection {
             model: state.clone(),
@@ -4428,6 +4443,7 @@ async fn run_host(
                             &mut sweep,
                             &mut inputs,
                             &mut theme,
+                            &endpoint,
                         )
                         .await;
                         if let Some(id) = navigation {
@@ -5084,6 +5100,189 @@ async fn reselect(
     Ok(())
 }
 
+/// `reselect` right after an attach on API 19 and newer: the attach's view is current, so the
+/// `session.view` that records the visit in focus history is sent without waiting for it.
+async fn reselect_recorded(
+    control: &mut Client,
+    shared: &Shared,
+    state: &mut ControlState,
+    sweep: &mut status_sweep::Reader,
+    session: &str,
+) -> Result<()> {
+    match align_server_window(control, shared, state, sweep, session).await {
+        Ok(true) => Ok(()),
+        Ok(false) => {
+            control
+                .transport()
+                .detach("session.view", json!({ "session_id": session }))
+                .await?;
+            Ok(())
+        }
+        Err(error)
+            if matches!(
+                error.downcast_ref::<rexrs::Error>(),
+                Some(rexrs::Error::Api(
+                    rexrs::ApiError::NotFound { .. } | rexrs::ApiError::Conflict { .. }
+                ))
+            ) =>
+        {
+            refresh(control, shared, state, sweep, session).await
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Open the panes a switch shows in one round trip: claim them (when the UI would), declare
+/// the theme and fetch their data tickets together, so a pane's first snapshot needs only its
+/// handshake and comes already sized and coloured. Requests are pipelined and the last one is
+/// awaited; a reply that has not arrived by then leaves that step to the usual path.
+async fn bring_up(
+    control: &mut Client,
+    shared: &Shared,
+    state: &mut ControlState,
+    workers: &HashMap<String, PaneWorker>,
+    arrival: Arrival<'_>,
+    theme: Option<&SetTheme>,
+) -> Result<()> {
+    let Arrival {
+        session,
+        window,
+        claim,
+        size,
+    } = arrival;
+    let (blocks, themable): (Vec<String>, Vec<bool>) = {
+        let m = shared.model.lock().expect("host model");
+        let Some(window) = window
+            .and_then(|w| m.window_in(session, Some(w)))
+            .or_else(|| m.window_of(session))
+        else {
+            return Ok(());
+        };
+        window
+            .layers
+            .iter()
+            .flat_map(|layer| layer.blocks.iter().map(move |block| (layer, block)))
+            .filter(|(_, b)| b.creator_name.as_deref() == Some("com.superlogical.terminal"))
+            .filter_map(|(layer, b)| {
+                let id = b.block_id.as_ref()?;
+                (crate::layout::block_visible(window, layer, id) && !workers.contains_key(id)).then(
+                    || {
+                        let ours = b.owner.as_deref().is_none_or(|o| o == m.client_id);
+                        (id.clone(), claim || ours)
+                    },
+                )
+            })
+            .unzip()
+    };
+    if blocks.is_empty() {
+        return Ok(());
+    }
+    let started = Instant::now();
+    let pipe = control.transport();
+    let claimed = if claim {
+        Some(
+            pipe.detach(
+                "session.own_block",
+                json!({"session_id":session,"block_ids":blocks,"mode":"take"}),
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
+    // Sized now, after the claim and before the snapshot: one pane where the UI shows one.
+    if claim && let (Some((cols, rows, w, h)), [block]) = (size, blocks.as_slice()) {
+        let args = json!({"columns":cols,"rows":rows,"cell_width_px":w,"cell_height_px":h});
+        pipe.detach(
+            "com.superlogical.terminal.resize",
+            json!({"session_id":session,"block_id":block,"args":args}),
+        )
+        .await?;
+    }
+    let mut themes = Vec::new();
+    if let Some(theme) = theme
+        && state.theme_set_supported != Some(false)
+    {
+        for (block, _) in blocks.iter().zip(&themable).filter(|(_, ok)| **ok) {
+            if state.themed.get(block) == Some(theme) {
+                continue;
+            }
+            let request = theme.clone().on(session.to_owned(), block.clone());
+            themes.push((block, pipe.detach(SetTheme::NAME, request).await?));
+        }
+    }
+    let connect = |block: &str| json!({"session_id":session,"block_id":block,"data_ref_id":"terminal","subprotocol":wire::PROTOCOL});
+    let mut tickets = Vec::new();
+    for block in &blocks[..blocks.len() - 1] {
+        tickets.push((block, pipe.detach("data.connect", connect(block)).await?));
+    }
+    let last = blocks.last().expect("one block at least");
+    // Awaiting the last request reads the replies sent before it, which Rex answers in order.
+    let last_ticket = request(control, "data.connect", connect(last)).await;
+    let mut pool = Vec::new();
+    for (block, mut reply) in tickets {
+        if let Ok(text) = reply.try_recv()
+            && let Ok(t) = transport::detached_result::<rexrs::api::data::ConnectResponse>(&text)
+        {
+            pool.push((block.clone(), t.ticket, t.expires_in_ms));
+        }
+    }
+    if let Ok(reply) = last_ticket
+        && let (Some(ticket), Some(expires)) =
+            (reply["ticket"].as_str(), reply["expires_in_ms"].as_u64())
+    {
+        pool.push((last.clone(), ticket.to_owned(), expires));
+    }
+    let early: Vec<_> = pool
+        .into_iter()
+        .filter_map(|(block, token, expires_in_ms)| {
+            let expires = started.checked_add(Duration::from_millis(expires_in_ms))?;
+            Some((block, (token, expires)))
+        })
+        .collect();
+    shared.update(|m| m.early_tickets.extend(early));
+    for (block, mut reply) in themes {
+        match reply
+            .try_recv()
+            .ok()
+            .map(|text| transport::detached_result::<serde_json::Map<String, Value>>(&text))
+        {
+            Some(Ok(_)) => {
+                state.theme_set_supported = Some(true);
+                shared.update(|m| m.theme_declared = true);
+                state
+                    .themed
+                    .insert(block.clone(), theme.expect("themed").clone());
+            }
+            Some(Err(rexrs::Error::Api(
+                rexrs::ApiError::MethodNotFound { .. } | rexrs::ApiError::NotSupported { .. },
+            ))) => state.theme_set_supported = Some(false),
+            _ => {}
+        }
+    }
+    if let Some(mut reply) = claimed
+        && let Ok(text) = reply.try_recv()
+        && let Ok(result) = transport::detached_result::<Value>(&text)
+    {
+        shared.update(|m| {
+            for b in result["blocks"].as_array().into_iter().flatten() {
+                if let Some(id) = b["block_id"].as_str() {
+                    m.set_owner(id, b["owner"].as_str());
+                }
+            }
+        });
+    }
+    Ok(())
+}
+
+/// What `bring_up` opens: the panes of `window` (this client's tab when none) in `session`.
+struct Arrival<'a> {
+    session: &'a str,
+    window: Option<&'a str>,
+    claim: bool,
+    size: Option<(u16, u16, u16, u16)>,
+}
+
 /// The tab a request of this client's names to show once it is done.
 enum TabChoice {
     Unnamed,
@@ -5375,6 +5574,7 @@ async fn handle_command(
     sweep: &mut status_sweep::Reader,
     inputs: &mut input::Queue,
     theme: &mut Option<SetTheme>,
+    endpoint: &str,
 ) -> Result<CommandEffect> {
     match command {
         HostCommand::PerformReply {
@@ -5414,7 +5614,11 @@ async fn handle_command(
             });
         }
         HostCommand::Navigate {
-            session, window, ..
+            session,
+            window,
+            claim,
+            size,
+            ..
         } => {
             state.attach_restored_selection = false;
             let api19 = control.welcome().api_revision >= FOCUS_HISTORY_MIN_API_REVISION;
@@ -5423,6 +5627,21 @@ async fn handle_command(
                 shared.model.lock().expect("host model").selected.as_ref() != Some(&session);
             let needs_attach = switching && !(api19 && attached);
             if needs_attach {
+                // A session not attached yet has no pane streaming here: unless what is known of
+                // it shows no terminal, its first pane will want a data socket, so dial one now.
+                let terminal = {
+                    let m = shared.model.lock().expect("host model");
+                    m.views.get(&session).is_none_or(|view| {
+                        view.windows
+                            .iter()
+                            .flat_map(|w| &w.layers)
+                            .flat_map(|l| &l.blocks)
+                            .any(|b| b.creator_name.as_deref() == Some("com.superlogical.terminal"))
+                    })
+                };
+                if terminal {
+                    shared.dial.predial(endpoint, "/api/data", wire::PROTOCOL);
+                }
                 attach(control, shared, state, sweep, &session).await?;
             }
             if let Some(window) = &window {
@@ -5450,8 +5669,21 @@ async fn handle_command(
                 {
                     refresh(control, shared, state, sweep, &session).await?;
                 }
+            } else if switching && needs_attach && api19 {
+                // The attach just read the view; the read that records the visit needs no wait.
+                reselect_recorded(control, shared, state, sweep, &session).await?;
             } else if switching {
                 reselect(control, shared, state, sweep, &session, api19).await?;
+            }
+            // Before the switch shows, so the UI sees these panes already claimed.
+            if switching {
+                let pane = Arrival {
+                    session: &session,
+                    window: window.as_deref(),
+                    claim,
+                    size,
+                };
+                bring_up(control, shared, state, workers, pane, theme.as_ref()).await?;
             }
             shared.update(|m| {
                 m.background_views.remove(&session);
@@ -6012,7 +6244,7 @@ async fn run_data(
                 }
             }
             if socket.is_none() {
-                let (next, fresh) = open_data(&shared.dial, &endpoint, &session, &block, &host).await?;
+                let (next, fresh) = open_data(&shared.dial, &endpoint, &session, &block, &host, &shared.model).await?;
                 selection = Some(crate::terminal::selection::Controller::new()?);
                 let ended = copy_mode.reset();
                 pending_yank = None;
@@ -6381,7 +6613,27 @@ async fn open_data(
     session: &str,
     block: &str,
     host: &flume::Sender<HostCommand>,
+    pane: &Arc<Mutex<Model>>,
 ) -> Result<(transport::Socket, wire::Welcome)> {
+    // A pane a switch opened has its ticket already and a socket being dialed.
+    let early = pane
+        .lock()
+        .expect("terminal model")
+        .early_ticket
+        .take()
+        .filter(|(_, expires)| Instant::now() < *expires);
+    if let Some((token, _)) = early {
+        let mut next = match dial.take_spare().await {
+            Some(socket) => socket,
+            None => transport::socket_via(dial, endpoint, "/api/data", wire::PROTOCOL).await?,
+        };
+        match wire::handshake(&mut next, &token).await {
+            Ok(welcome) => return Ok((next, welcome)),
+            // Spent or refused: ask for a ticket of its own below.
+            Err(error) if error.is::<wire::HandshakeRejected>() => {}
+            Err(error) => return Err(error),
+        }
+    }
     loop {
         let (reply, ticket) = tokio::sync::oneshot::channel();
         host.send(HostCommand::Ticket {

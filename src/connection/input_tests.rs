@@ -710,6 +710,8 @@ async fn dependent_operations_wait_behind_held_keys() {
                 id: 1,
                 session: SESSION.into(),
                 window: Some("w1".into()),
+                claim: false,
+                size: None,
                 deadline,
             },
             name => HostCommand::Terminal {

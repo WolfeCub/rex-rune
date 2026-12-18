@@ -86,6 +86,8 @@ async fn navigation_correlates_success_and_failure_without_extra_attaches() {
                 deadline: Instant::now() + Duration::from_secs(30),
                 session: session.into(),
                 window: window.map(str::to_owned),
+                claim: false,
+                size: None,
             })
             .unwrap();
         assert_eq!(navigation_result(&host, id).await, expected);
@@ -141,6 +143,8 @@ async fn expired_queued_navigation_never_reaches_the_server() {
             deadline,
             session: "other".into(),
             window: Some("w".into()),
+            claim: false,
+            size: None,
         })
         .unwrap();
     tokio::time::sleep_until(deadline.into()).await;
@@ -177,6 +181,8 @@ async fn selecting_the_current_session_clears_a_sticky_notice() {
             deadline: Instant::now() + Duration::from_secs(30),
             session: SESSION.into(),
             window: None,
+            claim: false,
+            size: None,
         })
         .unwrap();
     assert!(navigation_result(&host, 23).await);
@@ -197,6 +203,8 @@ async fn disconnected_navigation_is_failed_by_id_not_replayed() {
             deadline: Instant::now() + Duration::from_secs(30),
             session: SESSION.into(),
             window: Some("w".into()),
+            claim: false,
+            size: None,
         })
         .unwrap();
     assert!(!navigation_result(&host, 17).await);

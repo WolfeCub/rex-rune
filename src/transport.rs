@@ -35,7 +35,20 @@ pub struct DialContext {
     /// The TLS client the tunnel's handshake uses; tests trust their own root here.
     #[cfg(test)]
     pub(crate) tls: Option<tokio_tungstenite::Connector>,
+    /// A data socket dialed ahead for a pane about to open (`predial`), shared with the
+    /// host's panes.
+    spare: std::sync::Arc<std::sync::Mutex<Option<Spare>>>,
 }
+
+/// A data socket being dialed ahead, and when that started.
+type Spare = (
+    std::time::Instant,
+    tokio::sync::oneshot::Receiver<Result<Socket>>,
+);
+
+/// How long a socket dialed ahead is offered: long enough for a switch to open its pane,
+/// short enough that the server has not given up on a socket that never said HELLO.
+const SPARE_FRESH: std::time::Duration = std::time::Duration::from_secs(5);
 
 impl Default for DialContext {
     fn default() -> Self {
@@ -60,6 +73,7 @@ impl DialContext {
             saved: false,
             #[cfg(test)]
             tls: None,
+            spare: Default::default(),
         }
     }
 
@@ -72,6 +86,35 @@ impl DialContext {
         let target = TailnetTarget::parse(endpoint)?;
         let relay = self.relay.borrow().clone()?;
         Some((relay, target))
+    }
+
+    /// Start dialing a data socket now, for a pane about to open, so that its handshake need
+    /// not wait for the connection and TLS. Replaces one dialed before and not taken.
+    pub fn predial(&self, endpoint: &str, path: &'static str, protocol: &'static str) {
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        let dial = self.clone();
+        let endpoint = endpoint.to_owned();
+        let started = std::time::Instant::now();
+        let spare = self.spare.clone();
+        tokio::task::spawn_local(async move {
+            let _ = sender.send(socket_via(&dial, &endpoint, path, protocol).await);
+            // Not taken in time: close it rather than hold it open until the next switch.
+            tokio::time::sleep_until((started + SPARE_FRESH).into()).await;
+            let mut spare = spare.lock().expect("spare socket");
+            if spare.as_ref().is_some_and(|(at, _)| *at == started) {
+                *spare = None;
+            }
+        });
+        *self.spare.lock().expect("spare socket") = Some((started, receiver));
+    }
+
+    /// The socket `predial` started, once connected, if it started moments ago and dialed.
+    pub async fn take_spare(&self) -> Option<Socket> {
+        let (started, receiver) = self.spare.lock().expect("spare socket").take()?;
+        if started.elapsed() > SPARE_FRESH {
+            return None;
+        }
+        receiver.await.ok()?.ok()
     }
 
     /// Whether a relay appearing should end `endpoint`'s reconnect wait.
@@ -126,6 +169,7 @@ impl RelayBoard {
             saved,
             #[cfg(test)]
             tls: None,
+            spare: Default::default(),
         }
     }
 }

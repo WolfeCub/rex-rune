@@ -182,6 +182,8 @@ pub struct Workspace {
     pub next_fetch_id: u64,
     /// Panes this window has taken size ownership of since it last came forward.
     pub claimed: HashSet<(HostId, String)>,
+    /// When each claim went out, for panes whose terminal arrives after it.
+    pub claims_sent: HashMap<(HostId, String), std::time::Instant>,
     pub handle: AppHandle<Workspace>,
     pub window_focused: bool,
     /// Whether Rex draws the window's frame (`platform::chrome`): its own window buttons and
@@ -527,6 +529,7 @@ impl Workspace {
             remote_mutes: Vec::new(),
             next_fetch_id: 0,
             claimed: HashSet::new(),
+            claims_sent: HashMap::new(),
             handle,
             // Rune reports an already focused window at creation, but a background
             // window can receive no focus event at all until it comes forward.
@@ -996,6 +999,9 @@ impl Workspace {
                     })
                     .expect("terminal wake thread");
                 let mut term = Term::new(connection.clone());
+                if connection.model.lock().expect("terminal model").opening {
+                    term.claim_sent = self.claims_sent.get(&key).copied();
+                }
                 term.set_cursor_style(self.settings.terminal.cursor_style.shape());
                 term.set_local_echo(self.settings.terminal.local_echo);
                 term.cache_images(self.images.as_ref());
@@ -1304,6 +1310,7 @@ impl Workspace {
             for (host, id, session, blocks) in requests {
                 self.claimed
                     .extend(blocks.iter().map(|block| (id, block.clone())));
+                self.note_claims(id, &blocks);
                 self.send(
                     host,
                     HostCommand::Claim {
@@ -1325,6 +1332,8 @@ impl Workspace {
             .layers
             .iter()
             .flat_map(|l| &l.blocks)
+            // A switch already took the panes it opened (`HostCommand::Navigate::claim`).
+            .filter(|b| b.owner.as_deref() != Some(&model.client_id))
             .filter_map(|b| b.block_id.clone())
             .filter(|b| !self.claimed.contains(&(id, b.clone())))
             .collect();
@@ -1334,6 +1343,7 @@ impl Workspace {
         for b in &blocks {
             self.claimed.insert((id, b.clone()));
         }
+        self.note_claims(id, &blocks);
         self.send(
             self.active,
             HostCommand::Claim {
@@ -1342,6 +1352,57 @@ impl Workspace {
                 mode: OwnMode::Take,
             },
         );
+    }
+
+    /// The grid of the one pane `host` shows now, when it shows exactly one: what a switch
+    /// to another single-pane tab gives its pane (columns, rows, cell pixels).
+    pub(super) fn single_pane_grid(&self, host: usize) -> Option<(u16, u16, u16, u16)> {
+        if self.slots.in_workspace() || host != self.active {
+            return None;
+        }
+        let window = self.hosts[host].model.window()?;
+        let mut visible = window.layers.iter().flat_map(|layer| {
+            layer.blocks.iter().filter_map(move |block| {
+                let id = block.block_id.as_deref()?;
+                rex_rune::layout::block_visible(window, layer, id).then_some(id)
+            })
+        });
+        let (Some(block), None) = (visible.next(), visible.next()) else {
+            return None;
+        };
+        // The grid as laid out, as `Term::resize_if_owner` measures it, whether or not this
+        // client has sized it yet.
+        let rect = self.terminals.get(&self.term_key(block))?.rect;
+        let cell = self.metrics().cell;
+        if rect[2] <= 0. || rect[3] <= 0. {
+            return None;
+        }
+        let cols = (rect[2] / cell.0).floor().clamp(1., 65535.) as u16;
+        let rows = (rect[3] / cell.1).floor().clamp(1., 65535.) as u16;
+        Some((cols, rows, cell.0.ceil() as u16, cell.1.ceil() as u16))
+    }
+
+    /// Marks the panes a claim just went out for, so each one still opening holds its first
+    /// frame for the claim's answer and the resize after it (`Status::claiming`). A pane on
+    /// screen keeps drawing: focus claims again every pane it shows.
+    fn note_claims(&mut self, host: HostId, blocks: &[String]) {
+        let now = std::time::Instant::now();
+        self.claims_sent
+            .retain(|_, sent| now.duration_since(*sent) < std::time::Duration::from_secs(5));
+        for block in blocks {
+            let key = (host, block.clone());
+            if let Some(term) = self.terminals.get_mut(&key)
+                && term
+                    .connection
+                    .model
+                    .lock()
+                    .expect("terminal model")
+                    .opening
+            {
+                term.claim_sent = Some(now);
+            }
+            self.claims_sent.insert(key, now);
+        }
     }
 
     /// Whether the window is drawn with rounded corners while it floats: the setting, where

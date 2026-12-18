@@ -365,6 +365,9 @@ impl Workspace {
                 deadline,
                 session: visit.session,
                 window: visit.window,
+                // As `claim_visible` would once the switch lands.
+                claim: self.window_focused && !self.slots.in_workspace(),
+                size: self.single_pane_grid(host),
             })
             .is_err()
         {

@@ -504,6 +504,8 @@ async fn navigated(host: &HostConnection, id: u64, session: &str, window: Option
             deadline: Instant::now() + Duration::from_secs(8),
             session: session.into(),
             window: window.map(str::to_owned),
+            claim: false,
+            size: None,
         })
         .unwrap();
     until(host, |m| m.navigation_result == Some((id, true))).await;
@@ -550,6 +552,69 @@ fn navigation_rpcs(server: &Server, from: usize, session: &str) -> Vec<String> {
         .filter(|s| s.payload["session_id"] == session)
         .map(|s| s.method)
         .collect()
+}
+
+/// A switch opens its panes in one round trip after the attach: it takes them (as the UI would
+/// right after), sizes a lone pane to the grid the UI gives it, then fetches their tickets, so
+/// the first snapshot comes at that size.
+#[tokio::test]
+async fn a_switch_claims_sizes_and_fetches_tickets_for_its_panes_in_one_go() {
+    for (claim, size) in [(true, Some((100, 30, 9, 18))), (false, None)] {
+        let server = Server::start(Fake::with(vec![
+            (S, vec![tab("t", &[])], "t"),
+            (R, vec![tab("r", &["block:r1"])], "r"),
+        ]))
+        .await;
+        let host = server.spawn(false);
+        connected(&host).await;
+        let from = log_len(&server);
+        host.commands
+            .send(HostCommand::Navigate {
+                id: 1,
+                deadline: Instant::now() + Duration::from_secs(8),
+                session: R.into(),
+                window: None,
+                claim,
+                size,
+            })
+            .unwrap();
+        until(&host, |m| m.navigation_result == Some((1, true))).await;
+        let seen = sent_after(&server, from);
+        let methods = navigation_rpcs(&server, from, R);
+        let at = |method: &str| methods.iter().position(|m| m == method);
+        assert!(at("session.attach") < at("data.connect"), "{methods:?}");
+        let ticket = seen.iter().find(|s| s.method == "data.connect").unwrap();
+        assert_eq!(ticket.payload["block_id"], "block:r1");
+        if !claim {
+            assert_eq!(at("session.own_block"), None, "{methods:?}");
+            assert_eq!(at("com.superlogical.terminal.resize"), None, "{methods:?}");
+            continue;
+        }
+        let own = seen
+            .iter()
+            .find(|s| s.method == "session.own_block")
+            .unwrap();
+        assert_eq!(own.payload["block_ids"], json!(["block:r1"]));
+        assert_eq!(own.payload["mode"], "take");
+        let resize = seen
+            .iter()
+            .find(|s| s.method == "com.superlogical.terminal.resize")
+            .unwrap();
+        assert_eq!(resize.payload["block_id"], "block:r1");
+        assert_eq!(
+            (
+                &resize.payload["args"]["columns"],
+                &resize.payload["args"]["rows"]
+            ),
+            (&json!(100), &json!(30))
+        );
+        assert!(
+            at("session.attach") < at("session.own_block"),
+            "{methods:?}"
+        );
+        assert!(at("session.own_block") < at("com.superlogical.terminal.resize"));
+        assert!(at("com.superlogical.terminal.resize") < at("data.connect"));
+    }
 }
 
 #[tokio::test]

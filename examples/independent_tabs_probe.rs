@@ -97,6 +97,8 @@ fn navigate(host: &HostConnection, id: u64, session: &str, window: &str) -> Resu
         deadline: Instant::now() + Duration::from_secs(8),
         session: session.into(),
         window: Some(window.into()),
+        claim: false,
+        size: None,
     })?;
     wait(host, "navigation", |m| {
         (m.navigation_result == Some((id, true))).then_some(())

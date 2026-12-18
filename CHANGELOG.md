@@ -9,8 +9,8 @@
 ### Fixed
 
 - **Opening a session no longer says "Reconnecting" ([#455](https://github.com/shuv1337/rex-rune/issues/455)).** A pane loading its first stream (switching to a session for the first time, most visible over a remote or gateway host) stays blank until its first frame instead of showing "Reconnecting · input paused". A pane whose first open fails, and a stream that drops later, still show the strip and its Retry. Thanks to Martín Fernández ([@bilby91](https://github.com/bilby91)) for the implementation.
+- **Switching to a session opens its panes in about three round trips, drawn once at the right size ([#455](https://github.com/shuv1337/rex-rune/issues/455)).** The switch claims the panes, sizes a lone pane to the grid it gets, declares the theme and fetches the data tickets in one round trip right after attaching, and dials the data connection while that runs. A pane is sized as soon as this client owns it rather than once it streams, and a pane still opening holds its first frame while a claim is unanswered, so it no longer flashes at the previous client's size. On a remote host about 140 ms away, a first switch went from about 1.1 s to about 430 ms. Thanks to Martín Fernández ([@bilby91](https://github.com/bilby91)) for the implementation.
 - **Repeated terminal reports no longer keep the UI thread busy ([#449](https://github.com/shuv1337/rex-rune/issues/449)).** Programs that repeat unchanged OSC 9;4 progress states, foreground process reports, or program status records (or remove absent status records) no longer wake the UI thread when the stored host model does not change. Bells and desktop notifications still wake on every event. Thanks to keisuke yokota ([@kei-prog](https://github.com/kei-prog)) for the report, measurement, and progress fix.
-
 
 ## 0.23.0 - 2026-12-17
 

@@ -56,6 +56,8 @@ pub struct Term {
     /// While this client owns a live pane, its frames stay hidden until one arrives at this
     /// grid's size.
     initial_size: InitialSize,
+    /// When this client last asked to own the pane, for `Status::claiming`.
+    pub claim_sent: Option<Instant>,
     pub selection: Option<(usize, usize)>,
     selection_anchor: Option<(usize, usize)>,
     selection_unit: SelectionUnit,
@@ -133,7 +135,7 @@ struct InitialSize {
 
 impl InitialSize {
     fn transition(&mut self, status: &Status) {
-        let live_owner = status.live && status.owner;
+        let live_owner = status.live && (status.owner || status.claiming);
         if live_owner != self.live_owner {
             self.expected = None;
             self.ready = false;
@@ -165,7 +167,7 @@ impl InitialSize {
 
     fn renders_at(&self, status: &Status, now: Instant) -> bool {
         !status.live
-            || !status.owner
+            || !(status.owner || status.claiming)
             || (self.live_owner && self.ready)
             || self.deadline().is_some_and(|deadline| now >= deadline)
     }
@@ -280,6 +282,11 @@ pub struct Status {
     /// pane is blank, not reconnecting, so it shows no strip.
     pub opening: bool,
     pub owner: bool,
+    /// This client asked to own the pane moments ago and has no answer yet. Its first frame
+    /// is held as an owner's is, since the claim and a resize to this grid follow.
+    pub claiming: bool,
+    /// The host's control connection is up, so a resize can be sent before the pane streams.
+    pub control: bool,
     pub status: String,
 }
 
@@ -298,6 +305,7 @@ impl Term {
             frame,
             last_size: None,
             rect: [0.; 4],
+            claim_sent: None,
             initial_size: InitialSize::default(),
             selection: None,
             selection_anchor: None,
@@ -647,6 +655,11 @@ impl Term {
             live: m.connected && m.control_connected,
             opening: !m.connected && m.opening,
             owner: m.owner,
+            claiming: !m.owner
+                && self
+                    .claim_sent
+                    .is_some_and(|sent| sent.elapsed() < INITIAL_SIZE_PATIENCE),
+            control: m.control_connected,
             status: m.status.clone(),
         }
     }
@@ -905,7 +918,9 @@ impl Term {
             (cols, rows),
             self.frame.as_ref().map(|frame| (frame.cols, frame.rows)),
         );
-        if !status.owner || !status.live {
+        // An owner sizes its pane as soon as the host is connected, before the pane streams,
+        // so the first snapshot already comes at this grid's size.
+        if !status.owner || !status.control {
             self.last_size = None;
         } else if self.last_size != Some((cols, rows)) {
             self.last_size = Some((cols, rows));
@@ -2775,6 +2790,8 @@ mod tests {
             live,
             opening: false,
             owner,
+            claiming: false,
+            control: live,
             status: String::new(),
         };
         let mut size = InitialSize::default();
@@ -2842,6 +2859,8 @@ mod tests {
             live: true,
             opening: false,
             owner: true,
+            claiming: false,
+            control: true,
             status: String::new(),
         };
         let mut size = InitialSize::default();
@@ -2857,6 +2876,66 @@ mod tests {
         assert!(
             size.renders(&status),
             "the same ownership epoch doesn't wait again"
+        );
+    }
+
+    #[test]
+    fn a_pending_claim_holds_the_first_frame_like_ownership_and_not_a_moment_longer() {
+        let status = |owner, claiming| Status {
+            live: true,
+            opening: false,
+            owner,
+            claiming,
+            control: true,
+            status: String::new(),
+        };
+        let mut size = InitialSize::default();
+        size.transition(&status(false, true));
+        size.layout((100, 30), Some((80, 24)));
+        assert!(
+            !size.renders(&status(false, true)),
+            "a frame at the old size waits for the claim"
+        );
+        // The claim lands: still one wait, for the frame at this grid's size.
+        size.transition(&status(true, false));
+        assert!(!size.renders(&status(true, false)));
+        size.layout((100, 30), Some((100, 30)));
+        assert!(size.renders(&status(true, false)));
+        // Refused (another client keeps it): drawn as it is, at once.
+        let mut size = InitialSize::default();
+        size.transition(&status(false, true));
+        size.layout((100, 30), Some((80, 24)));
+        size.transition(&status(false, false));
+        assert!(size.renders(&status(false, false)));
+    }
+
+    #[test]
+    fn an_owner_sizes_its_pane_before_the_pane_streams() {
+        let (host, sent) = flume::unbounded();
+        let connection = rex_rune::connection::Connection {
+            model: Default::default(),
+            commands: rex_rune::connection::TerminalSender::new(host, "s".into(), "b".into()),
+            wake: flume::unbounded().1,
+        };
+        {
+            let mut m = connection.model.lock().unwrap();
+            m.owner = true;
+            m.control_connected = true;
+            m.opening = true;
+        }
+        let mut term = Term::new(connection.clone());
+        term.rect = [0., 0., 900., 360.];
+        term.resize_if_owner((9., 18.));
+        let resized = sent.try_iter().any(|command| {
+            matches!(command, rex_rune::connection::HostCommand::Terminal { command, .. }
+                if matches!(command, Command::Resize(100, 20, 9, 18)))
+        });
+        assert!(resized, "sized while its stream is still opening");
+        connection.model.lock().unwrap().control_connected = false;
+        term.resize_if_owner((9., 18.));
+        assert!(
+            sent.try_iter().next().is_none(),
+            "nothing while the host is away"
         );
     }
 

@@ -484,6 +484,11 @@ fn poll(s: &mut Workspace, clock: f64, tx: &mut Tx) -> bool {
         } else if let Some(deadline) = term.draws_anyway_at() {
             tx.wake_after(deadline - now);
         }
+        if term.expire_opening(now) {
+            changed = true;
+        } else if let Some(deadline) = term.opening_deadline() {
+            tx.wake_after(deadline.saturating_duration_since(now));
+        }
     }
     if s.settings.terminal.local_echo != rex_rune::settings::terminal::LocalEcho::Off {
         let active = s

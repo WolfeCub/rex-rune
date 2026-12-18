@@ -658,3 +658,156 @@ fn navigation_keys_and_mouse_buttons_do_not_leak_to_a_tracking_terminal() {
     );
     std::fs::remove_file(&rt.state.settings_path).ok();
 }
+
+/// `HostCommand::Navigate` carries `claim` and `size` only when `claim_visible` would claim:
+/// focused ordinary window, outside workspace slots, and not returning to a tab already claimed
+/// in this focus period.
+#[test]
+fn navigation_claims_only_when_focused_outside_slots_and_not_already_claimed() {
+    use rex_rune::connection::{Connection, TerminalSender};
+    let (mut ws, rx) = tabbed_workspace("single");
+    ws.hosts[0].model.connection_epoch = 7;
+    ws.hosts[0]
+        .model
+        .sessions
+        .push(rexrs::api::session::Session {
+            session_id: "other".into(),
+            label: "other".into(),
+        });
+    let mut other_view = ws.hosts[0].model.views["s"].clone();
+    other_view.session_id = Some("other".into());
+    other_view.label = Some("other".into());
+    other_view.active_window_id = Some("w2".into());
+    other_view.windows.truncate(1);
+    other_view.windows[0].window_id = Some("w2".into());
+    other_view.windows[0].focused_block_id = Some("block:o1".into());
+    other_view.windows[0].layers[0].blocks[0].block_id = Some("block:o1".into());
+    if let Some(layout) = &mut other_view.windows[0].layers[0].layout {
+        layout.block_id = Some("block:o1".into());
+    }
+    ws.hosts[0].model.views.insert("other".into(), other_view);
+    let (sender, _sent) = flume::unbounded();
+    let connection = Connection {
+        model: Default::default(),
+        commands: TerminalSender::new(sender, "s".into(), "block:a".into()),
+        wake: flume::unbounded().1,
+    };
+    let mut term = crate::app::term::Term::new(connection);
+    term.rect = [0., 0., 900., 360.];
+    ws.terminals.insert(ws.term_key("block:a"), term);
+    let mut rt = runtime(ws);
+
+    // 1. Focused ordinary window switching to an unclaimed session claims and sends single-pane size.
+    while rx.try_recv().is_ok() {}
+    rt.update(|s, tx| s.select_visit(0, "other".into(), tx));
+    let nav = rx
+        .try_iter()
+        .find_map(|c| match c {
+            HostCommand::Navigate {
+                epoch, claim, size, ..
+            } => Some((epoch, claim, size)),
+            _ => None,
+        })
+        .expect("navigate sent");
+    assert_eq!(nav.0, Some(7), "epoch captured from live host model");
+    assert!(nav.1, "focused ordinary window claims an unvisited session");
+    assert!(
+        nav.2.is_some(),
+        "single unzoomed tiled pane supplies a size hint"
+    );
+
+    // 2. Returning to a tab whose block was already claimed in this focus period must not reclaim.
+    rt.update(|s, tx| {
+        let host_id = s.hosts[0].id;
+        s.claimed.insert((host_id, "block:o1".into()));
+        s.select_visit(0, "other".into(), tx);
+    });
+    let nav = rx
+        .try_iter()
+        .find_map(|c| match c {
+            HostCommand::Navigate { claim, size, .. } => Some((claim, size)),
+            _ => None,
+        })
+        .expect("navigate sent");
+    assert_eq!(nav, (false, None), "already-claimed tab is not re-claimed");
+
+    // 3. Unfocused window never claims or sizes.
+    rt.window_focus(false);
+    rt.frame(1. / 60.);
+    assert!(!rt.state.window_focused);
+    while rx.try_recv().is_ok() {}
+    rt.update(|s, tx| {
+        s.claimed.clear();
+        s.select_visit(0, "other".into(), tx);
+    });
+    let nav = rx
+        .try_iter()
+        .find_map(|c| match c {
+            HostCommand::Navigate { claim, size, .. } => Some((claim, size)),
+            _ => None,
+        })
+        .expect("navigate sent");
+    assert_eq!(nav, (false, None), "unfocused window never claims or sizes");
+
+    std::fs::remove_file(&rt.state.settings_path).ok();
+}
+
+/// A pane already claimed by `bring_up` is still recorded in `Workspace::claimed` for the
+/// current focus period, so if another client takes it before this window refocuses we do not
+/// steal it back (K4).
+#[test]
+fn switch_claimed_pane_is_recorded_in_focus_period_so_another_client_is_not_reclaimed() {
+    let (mut ws, rx) = tabbed_workspace("single");
+    ws.hosts[0].model.client_id = "me".into();
+    ws.hosts[0].model.views.get_mut("s").unwrap().windows[0].layers[0].blocks[0].owner =
+        Some("me".into());
+    *ws.hosts[0].connection.model.lock().unwrap() = ws.hosts[0].model.clone();
+    let mut rt = runtime(ws);
+
+    // First sync sees `owner == Some("me")` from `bring_up`: records in `claimed`, sends no Claim.
+    while rx.try_recv().is_ok() {}
+    rt.update(|s, tx| {
+        s.claimed.clear();
+        s.sync(0, tx);
+    });
+    assert!(
+        !rx.try_iter()
+            .any(|c| matches!(c, HostCommand::Claim { .. })),
+        "already-owned block sends no redundant Claim"
+    );
+
+    // Another client takes ownership in the same focus period: we must leave it alone (K4).
+    rt.update(|s, tx| {
+        s.hosts[0]
+            .connection
+            .model
+            .lock()
+            .unwrap()
+            .views
+            .get_mut("s")
+            .unwrap()
+            .windows[0]
+            .layers[0]
+            .blocks[0]
+            .owner = Some("other-client".into());
+        s.sync(0, tx);
+    });
+    assert!(
+        !rx.try_iter()
+            .any(|c| matches!(c, HostCommand::Claim { .. })),
+        "pane claimed in this focus period is not re-claimed when another client takes it"
+    );
+
+    // Refocusing starts a new focus period and claims again.
+    rt.window_focus(false);
+    rt.frame(1. / 60.);
+    while rx.try_recv().is_ok() {}
+    rt.window_focus(true);
+    rt.frame(1. / 60.);
+    assert!(
+        rx.try_iter()
+            .any(|c| matches!(c, HostCommand::Claim { blocks, .. } if blocks == vec!["block:a"])),
+        "new focus period claims the pane again"
+    );
+    std::fs::remove_file(&rt.state.settings_path).ok();
+}

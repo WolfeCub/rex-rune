@@ -94,6 +94,7 @@ fn streams(m: &HostModel, session: &str, shown: &str) -> bool {
 fn navigate(host: &HostConnection, id: u64, session: &str, window: &str) -> Result<()> {
     host.commands.send(HostCommand::Navigate {
         id,
+        epoch: None,
         deadline: Instant::now() + Duration::from_secs(8),
         session: session.into(),
         window: Some(window.into()),

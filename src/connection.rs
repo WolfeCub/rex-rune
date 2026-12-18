@@ -1019,6 +1019,7 @@ impl HostModel {
         self.ports_reading.remove(block);
         self.program_resume.remove(block);
         self.program_resume_reading.remove(block);
+        self.early_tickets.remove(block);
     }
 
     /// The block's terminal title while it's current. Shells rarely clear a title when the
@@ -1386,6 +1387,9 @@ pub enum HostCommand {
     /// Select a session and optionally focus a window as one correlated navigation.
     Navigate {
         id: u64,
+        /// Connection epoch when the UI sent the switch; stale epochs are rejected so a
+        /// queued switch and its pipelined bring-up never replay across reconnects.
+        epoch: Option<u64>,
         /// The UI's deadline, including time spent queued behind other commands.
         deadline: Instant,
         session: String,
@@ -1812,12 +1816,17 @@ impl Shared {
                 m.program_resume_unsupported = false;
                 m.focus_history_result = None;
                 m.session_close_checks.clear();
+                m.early_tickets.clear();
+                self.dial.clear_spare();
             }
             for terminal in m.terminals.values() {
                 let mut pane = terminal.model.lock().expect("terminal model");
                 if pane.control_connected != connected {
                     pane.stream_epoch += 1;
                     pane.input_acks.disconnect();
+                }
+                if !connected {
+                    pane.early_ticket = None;
                 }
                 pane.control_connected = connected;
             }
@@ -3385,6 +3394,8 @@ async fn run_host(
                     m.foreground_window = None;
                 }
                 m.connection_epoch += 1;
+                m.early_tickets.clear();
+                shared.dial.clear_spare();
                 m.themes_unsupported = false;
                 m.performs.clear();
                 m.prompt_events.clear();
@@ -4399,6 +4410,16 @@ async fn run_host(
                         }
                         if let HostCommand::DownloadConfirm(id) = command { downloads.signal(id, downloads::Signal::Confirm); continue; }
                         if let HostCommand::DownloadCancel(id) = command { downloads.signal(id, downloads::Signal::Cancel); continue; }
+                        if let HostCommand::Navigate {
+                            id,
+                            epoch: Some(epoch),
+                            ..
+                        } = &command
+                            && *epoch != shared.model.lock().expect("host model").connection_epoch
+                        {
+                            reject_navigation(shared, *id);
+                            continue;
+                        }
                         if let HostCommand::Navigate { id, deadline, .. } = &command
                             && Instant::now() >= *deadline
                         {
@@ -5150,29 +5171,47 @@ async fn bring_up(
         claim,
         size,
     } = arrival;
-    let (blocks, themable): (Vec<String>, Vec<bool>) = {
+    let (claim, blocks, themable, lone_tiled): (bool, Vec<String>, Vec<bool>, bool) = {
         let m = shared.model.lock().expect("host model");
+        // Experimental workspace slots only request unowned panes; never take ownership here.
+        let claim = claim && m.visible_windows.is_empty();
         let Some(window) = window
             .and_then(|w| m.window_in(session, Some(w)))
             .or_else(|| m.window_of(session))
         else {
             return Ok(());
         };
-        window
-            .layers
-            .iter()
-            .flat_map(|layer| layer.blocks.iter().map(move |block| (layer, block)))
-            .filter(|(_, b)| b.creator_name.as_deref() == Some("com.superlogical.terminal"))
-            .filter_map(|(layer, b)| {
-                let id = b.block_id.as_ref()?;
-                (crate::layout::block_visible(window, layer, id) && !workers.contains_key(id)).then(
-                    || {
-                        let ours = b.owner.as_deref().is_none_or(|o| o == m.client_id);
-                        (id.clone(), claim || ours)
-                    },
-                )
-            })
-            .unzip()
+        let mut visible_total = 0usize;
+        let mut sole_tiled_unzoomed = !crate::layout::any_zoomed(window);
+        let mut blocks = Vec::new();
+        let mut themable = Vec::new();
+        for layer in &window.layers {
+            for b in &layer.blocks {
+                let Some(id) = b.block_id.as_ref() else {
+                    continue;
+                };
+                if !crate::layout::block_visible(window, layer, id) {
+                    continue;
+                }
+                visible_total += 1;
+                if layer.kind != "tiled" {
+                    sole_tiled_unzoomed = false;
+                }
+                if b.creator_name.as_deref() == Some("com.superlogical.terminal")
+                    && !workers.contains_key(id)
+                {
+                    let ours = b.owner.as_deref().is_none_or(|o| o == m.client_id);
+                    blocks.push(id.clone());
+                    themable.push(claim || ours);
+                }
+            }
+        }
+        (
+            claim,
+            blocks,
+            themable,
+            visible_total == 1 && sole_tiled_unzoomed,
+        )
     };
     if blocks.is_empty() {
         return Ok(());
@@ -5190,8 +5229,12 @@ async fn bring_up(
     } else {
         None
     };
-    // Sized now, after the claim and before the snapshot: one pane where the UI shows one.
-    if claim && let (Some((cols, rows, w, h)), [block]) = (size, blocks.as_slice()) {
+    // Sized now, after the claim and before the snapshot: one unzoomed tiled pane where the UI
+    // shows one.
+    if claim
+        && lone_tiled
+        && let (Some((cols, rows, w, h)), [block]) = (size, blocks.as_slice())
+    {
         let args = json!({"columns":cols,"rows":rows,"cell_width_px":w,"cell_height_px":h});
         pipe.detach(
             "com.superlogical.terminal.resize",
@@ -5203,7 +5246,18 @@ async fn bring_up(
     if let Some(theme) = theme
         && state.theme_set_supported != Some(false)
     {
-        for (block, _) in blocks.iter().zip(&themable).filter(|(_, ok)| **ok) {
+        // Until a probe succeeds, send at most one theme declaration (matching `declare_themes`).
+        let limit = if state.theme_set_supported == Some(true) {
+            usize::MAX
+        } else {
+            1
+        };
+        for (block, _) in blocks
+            .iter()
+            .zip(&themable)
+            .filter(|(_, ok)| **ok)
+            .take(limit)
+        {
             if state.themed.get(block) == Some(theme) {
                 continue;
             }
@@ -5218,7 +5272,20 @@ async fn bring_up(
     }
     let last = blocks.last().expect("one block at least");
     // Awaiting the last request reads the replies sent before it, which Rex answers in order.
-    let last_ticket = request(control, "data.connect", connect(last)).await;
+    // An API refusal falls back to the pane's own ticket request; a transport error ends the
+    // connection rather than reporting the navigation successful on a dead socket.
+    let last_ticket = match request(control, "data.connect", connect(last)).await {
+        Ok(reply) => Some(reply),
+        Err(error)
+            if matches!(
+                error.downcast_ref::<rexrs::Error>(),
+                Some(rexrs::Error::Api(_))
+            ) =>
+        {
+            None
+        }
+        Err(error) => return Err(error),
+    };
     let mut pool = Vec::new();
     for (block, mut reply) in tickets {
         if let Ok(text) = reply.try_recv()
@@ -5227,7 +5294,7 @@ async fn bring_up(
             pool.push((block.clone(), t.ticket, t.expires_in_ms));
         }
     }
-    if let Ok(reply) = last_ticket
+    if let Some(reply) = last_ticket
         && let (Some(ticket), Some(expires)) =
             (reply["ticket"].as_str(), reply["expires_in_ms"].as_u64())
     {
@@ -5256,7 +5323,16 @@ async fn bring_up(
             }
             Some(Err(rexrs::Error::Api(
                 rexrs::ApiError::MethodNotFound { .. } | rexrs::ApiError::NotSupported { .. },
-            ))) => state.theme_set_supported = Some(false),
+            ))) if state.theme_set_supported != Some(false) => {
+                state.theme_set_supported = Some(false);
+                shared.update(|m| {
+                    m.themes_unsupported = true;
+                    m.notice = Some(
+                        "This Rex server doesn't take terminal themes; its panes keep the server's colours."
+                            .into(),
+                    );
+                });
+            }
             _ => {}
         }
     }
@@ -5642,7 +5718,10 @@ async fn handle_command(
                 if terminal {
                     shared.dial.predial(endpoint, "/api/data", wire::PROTOCOL);
                 }
-                attach(control, shared, state, sweep, &session).await?;
+                if let Err(error) = attach(control, shared, state, sweep, &session).await {
+                    shared.dial.clear_spare();
+                    return Err(error);
+                }
             }
             if let Some(window) = &window {
                 // Another client may have created and focused a tab or session before
@@ -6459,7 +6538,7 @@ async fn run_data(
                             }
                             dirty = true;
                         },
-                        Ok(DataCommand::Reconnect) => { shared.status("Reconnecting terminal…", false); return Ok(false); }
+                        Ok(DataCommand::Reconnect) => { shared.failed("Reconnecting terminal…"); return Ok(false); }
                         Ok(DataCommand::Stop) | Err(_) => return Ok(true),
                     },
                     _ = tick.tick(), if visible && commands.is_empty() && (dirty || stream.terminal.as_ref().is_some_and(|t| selection.autoscrolling(t))) => {
@@ -6623,14 +6702,18 @@ async fn open_data(
         .take()
         .filter(|(_, expires)| Instant::now() < *expires);
     if let Some((token, _)) = early {
-        let mut next = match dial.take_spare().await {
-            Some(socket) => socket,
-            None => transport::socket_via(dial, endpoint, "/api/data", wire::PROTOCOL).await?,
+        let (mut next, used_spare) = match dial.take_spare(endpoint).await {
+            Some(socket) => (socket, true),
+            None => (
+                transport::socket_via(dial, endpoint, "/api/data", wire::PROTOCOL).await?,
+                false,
+            ),
         };
         match wire::handshake(&mut next, &token).await {
             Ok(welcome) => return Ok((next, welcome)),
-            // Spent or refused: ask for a ticket of its own below.
-            Err(error) if error.is::<wire::HandshakeRejected>() => {}
+            // Spent or refused, or the speculative pre-dialed socket closed before HELLO:
+            // ask for a fresh ticket and socket below.
+            Err(error) if used_spare || error.is::<wire::HandshakeRejected>() => {}
             Err(error) => return Err(error),
         }
     }

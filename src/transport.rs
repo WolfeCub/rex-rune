@@ -40,11 +40,49 @@ pub struct DialContext {
     spare: std::sync::Arc<std::sync::Mutex<Option<Spare>>>,
 }
 
-/// A data socket being dialed ahead, and when that started.
-type Spare = (
-    std::time::Instant,
-    tokio::sync::oneshot::Receiver<Result<Socket>>,
-);
+/// A data socket being dialed ahead, owned by one [`DialContext`]. Dropping it aborts its
+/// dial/expiry task and closes any unread socket.
+struct Spare {
+    id: u64,
+    endpoint: String,
+    started: std::time::Instant,
+    ttl: Duration,
+    receiver: Option<oneshot::Receiver<Result<Socket>>>,
+    task: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl Drop for Spare {
+    fn drop(&mut self) {
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
+    }
+}
+
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+static NEXT_SPARE_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn clear_spare_id(spare: &std::sync::Arc<std::sync::Mutex<Option<Spare>>>, id: u64) {
+    let mut expired = {
+        let mut slot = spare.lock().expect("spare socket");
+        slot.as_ref()
+            .is_some_and(|s| s.id == id)
+            .then(|| slot.take())
+            .flatten()
+    };
+    if let Some(ref mut s) = expired {
+        // Called from the expiring task itself right before it returns.
+        s.task = None;
+    }
+    drop(expired);
+}
 
 /// How long a socket dialed ahead is offered: long enough for a switch to open its pane,
 /// short enough that the server has not given up on a socket that never said HELLO.
@@ -89,31 +127,78 @@ impl DialContext {
     }
 
     /// Start dialing a data socket now, for a pane about to open, so that its handshake need
-    /// not wait for the connection and TLS. Replaces one dialed before and not taken.
+    /// not wait for the connection and TLS. Replaces and closes one dialed before and not taken.
     pub fn predial(&self, endpoint: &str, path: &'static str, protocol: &'static str) {
-        let (sender, receiver) = tokio::sync::oneshot::channel();
-        let dial = self.clone();
-        let endpoint = endpoint.to_owned();
-        let started = std::time::Instant::now();
-        let spare = self.spare.clone();
-        tokio::task::spawn_local(async move {
-            let _ = sender.send(socket_via(&dial, &endpoint, path, protocol).await);
-            // Not taken in time: close it rather than hold it open until the next switch.
-            tokio::time::sleep_until((started + SPARE_FRESH).into()).await;
-            let mut spare = spare.lock().expect("spare socket");
-            if spare.as_ref().is_some_and(|(at, _)| *at == started) {
-                *spare = None;
-            }
-        });
-        *self.spare.lock().expect("spare socket") = Some((started, receiver));
+        self.predial_with_ttl(endpoint, path, protocol, SPARE_FRESH);
     }
 
-    /// The socket `predial` started, once connected, if it started moments ago and dialed.
-    pub async fn take_spare(&self) -> Option<Socket> {
-        let (started, receiver) = self.spare.lock().expect("spare socket").take()?;
-        if started.elapsed() > SPARE_FRESH {
+    #[cfg(test)]
+    pub(crate) fn predial_for(
+        &self,
+        endpoint: &str,
+        path: &'static str,
+        protocol: &'static str,
+        ttl: Duration,
+    ) {
+        self.predial_with_ttl(endpoint, path, protocol, ttl);
+    }
+
+    fn predial_with_ttl(
+        &self,
+        endpoint: &str,
+        path: &'static str,
+        protocol: &'static str,
+        ttl: Duration,
+    ) {
+        let id = NEXT_SPARE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let (mut sender, receiver) = oneshot::channel();
+        let dial = self.clone();
+        let target = endpoint.to_owned();
+        let started = std::time::Instant::now();
+        let spare = self.spare.clone();
+        let task = tokio::spawn(async move {
+            let deadline = tokio::time::Instant::from_std(started + ttl);
+            let dialed = tokio::select! {
+                result = socket_via(&dial, &target, path, protocol) => result,
+                _ = sender.closed() => return,
+                _ = tokio::time::sleep_until(deadline) => {
+                    clear_spare_id(&spare, id);
+                    return;
+                }
+            };
+            if sender.send(dialed).is_err() {
+                return;
+            }
+            // Not taken in time: close it rather than hold it open until the next switch.
+            tokio::time::sleep_until(deadline).await;
+            clear_spare_id(&spare, id);
+        });
+        let previous = self.spare.lock().expect("spare socket").replace(Spare {
+            id,
+            endpoint: endpoint.to_owned(),
+            started,
+            ttl,
+            receiver: Some(receiver),
+            task: Some(task),
+        });
+        drop(previous);
+    }
+
+    /// Drop and abort any unused pre-dialed socket immediately (for example on disconnect or
+    /// epoch change).
+    pub fn clear_spare(&self) {
+        let previous = self.spare.lock().expect("spare socket").take();
+        drop(previous);
+    }
+
+    /// The socket `predial` started for `endpoint`, once connected, if still fresh and dialed.
+    pub async fn take_spare(&self, endpoint: &str) -> Option<Socket> {
+        let mut spare = self.spare.lock().expect("spare socket").take()?;
+        if spare.endpoint != endpoint || spare.started.elapsed() > spare.ttl {
             return None;
         }
+        let receiver = spare.receiver.take()?;
+        let _guard = spare.task.take().map(AbortOnDrop);
         receiver.await.ok()?.ok()
     }
 
@@ -603,5 +688,91 @@ mod tests {
         } else {
             assert_eq!(limit, None);
         }
+    }
+}
+
+#[cfg(test)]
+mod predial_tests {
+    use super::*;
+    use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
+
+    #[allow(clippy::result_large_err)]
+    async fn accept_ws(
+        listener: &tokio::net::TcpListener,
+    ) -> WebSocketStream<tokio::net::TcpStream> {
+        let (tcp, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        tokio_tungstenite::accept_hdr_async(tcp, |req: &Request, mut res: Response| {
+            if let Some(proto) = req.headers().get("Sec-WebSocket-Protocol") {
+                res.headers_mut()
+                    .insert("Sec-WebSocket-Protocol", proto.clone());
+            }
+            Ok(res)
+        })
+        .await
+        .unwrap()
+    }
+
+    async fn wait_closed(ws: &mut WebSocketStream<tokio::net::TcpStream>) {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while let Some(frame) = ws.next().await {
+                if matches!(frame, Ok(Message::Close(_)) | Err(_)) {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("pre-dialed socket should close promptly");
+    }
+
+    #[tokio::test]
+    async fn predial_closes_unused_socket_after_ttl() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let dial = DialContext::direct();
+        dial.predial_for(
+            &endpoint,
+            "/api/data",
+            "rex.data.v1",
+            Duration::from_millis(80),
+        );
+        let mut server_ws = accept_ws(&listener).await;
+        wait_closed(&mut server_ws).await;
+        assert!(dial.take_spare(&endpoint).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn predial_keeps_at_most_one_socket_and_clear_spare_closes_immediately() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let dial = DialContext::direct();
+
+        dial.predial(&endpoint, "/api/data", "rex.data.v1");
+        let mut first = accept_ws(&listener).await;
+
+        // A second switch replaces and closes the first unused socket right away.
+        dial.predial(&endpoint, "/api/data", "rex.data.v1");
+        let mut second = accept_ws(&listener).await;
+        wait_closed(&mut first).await;
+
+        // Disconnect / epoch change drops the spare socket immediately without waiting 5 s.
+        dial.clear_spare();
+        wait_closed(&mut second).await;
+        assert!(dial.take_spare(&endpoint).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn take_spare_rejects_mismatched_endpoint_and_closes_socket() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let dial = DialContext::direct();
+
+        dial.predial(&endpoint, "/api/data", "rex.data.v1");
+        let mut server_ws = accept_ws(&listener).await;
+
+        assert!(dial.take_spare("http://127.0.0.1:1").await.is_none());
+        wait_closed(&mut server_ws).await;
     }
 }

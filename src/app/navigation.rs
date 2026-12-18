@@ -357,17 +357,20 @@ impl Workspace {
             self.update_title(tx);
             return;
         }
+        let claim = self.navigation_should_claim(host, &visit.session, visit.window.as_deref());
+        let epoch = Some(self.hosts[host].model.connection_epoch);
+        let size = claim.then(|| self.single_pane_grid(host)).flatten();
         if self.hosts[host]
             .connection
             .commands
             .send(HostCommand::Navigate {
                 id,
+                epoch,
                 deadline,
                 session: visit.session,
                 window: visit.window,
-                // As `claim_visible` would once the switch lands.
-                claim: self.window_focused && !self.slots.in_workspace(),
-                size: self.single_pane_grid(host),
+                claim,
+                size,
             })
             .is_err()
         {

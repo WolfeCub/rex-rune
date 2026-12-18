@@ -818,3 +818,30 @@ fn a_pane_opening_its_first_stream_has_no_reconnecting_strip() {
         "a failed first open offers Retry"
     );
 }
+
+/// A pane still marked opening on a disconnected host is not healthy and still shows the strip.
+#[test]
+fn a_pane_opening_on_a_disconnected_host_still_shows_the_strip() {
+    let (mut ws, _host) = tabbed_workspace("split");
+    programmes(&mut ws);
+    let (sender, _sent) = flume::unbounded();
+    framed_terminal(&mut ws, "block:b", &sender, b"$ prompt");
+    framed_terminal(&mut ws, "block:c", &sender, b"$ prompt");
+    {
+        let mut m = ws.terminals[&ws.term_key("block:b")]
+            .connection
+            .model
+            .lock()
+            .unwrap();
+        m.connected = false;
+        m.control_connected = false;
+        m.opening = true;
+        m.status = "Restoring terminal…".into();
+    }
+    let mut rt = runtime_at(ws, (1200., 800.));
+    settle(&mut rt);
+    assert!(
+        has(&rt, "strip-action:block:b"),
+        "disconnected host shows strip even while pane is still opening"
+    );
+}

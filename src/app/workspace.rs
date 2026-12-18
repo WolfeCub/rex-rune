@@ -1328,20 +1328,26 @@ impl Workspace {
         };
         let Some(window) = model.window() else { return };
         let id = self.hosts[self.active].id;
-        let blocks: Vec<String> = window
-            .layers
-            .iter()
-            .flat_map(|l| &l.blocks)
+        let mut blocks = Vec::new();
+        for block in window.layers.iter().flat_map(|l| &l.blocks) {
+            let Some(block_id) = block.block_id.as_ref() else {
+                continue;
+            };
+            if !self.claimed.insert((id, block_id.clone())) {
+                continue;
+            }
             // A switch already took the panes it opened (`HostCommand::Navigate::claim`).
-            .filter(|b| b.owner.as_deref() != Some(&model.client_id))
-            .filter_map(|b| b.block_id.clone())
-            .filter(|b| !self.claimed.contains(&(id, b.clone())))
-            .collect();
+            // Still record them in `self.claimed` so another client taking them later in
+            // this focus period does not trigger a reclaim.
+            if !model.client_id.is_empty()
+                && block.owner.as_deref() == Some(model.client_id.as_str())
+            {
+                continue;
+            }
+            blocks.push(block_id.clone());
+        }
         if blocks.is_empty() {
             return;
-        }
-        for b in &blocks {
-            self.claimed.insert((id, b.clone()));
         }
         self.note_claims(id, &blocks);
         self.send(
@@ -1354,20 +1360,54 @@ impl Workspace {
         );
     }
 
-    /// The grid of the one pane `host` shows now, when it shows exactly one: what a switch
-    /// to another single-pane tab gives its pane (columns, rows, cell pixels).
+    /// Whether a foreground navigation to `session`/`window` on `host` should pipeline a
+    /// `session.own_block` claim: only when `claim_visible` would claim (focused ordinary
+    /// window, not workspace slots, and not returning to a tab already claimed in this
+    /// focus period).
+    pub(super) fn navigation_should_claim(
+        &self,
+        host: usize,
+        session: &str,
+        window: Option<&str>,
+    ) -> bool {
+        if !self.window_focused || self.slots.in_workspace() {
+            return false;
+        }
+        let id = self.hosts[host].id;
+        let model = &self.hosts[host].model;
+        let target = window
+            .and_then(|w| model.window_in(session, Some(w)))
+            .or_else(|| model.window_of(session));
+        // If we already know this tab and claimed any of its panes in this focus period,
+        // leave claiming to `claim_visible` so returning to a claimed tab never re-claims it.
+        !target.is_some_and(|w| {
+            w.layers.iter().flat_map(|l| &l.blocks).any(|b| {
+                b.block_id
+                    .as_deref()
+                    .is_some_and(|block| self.claimed.contains(&(id, block.to_owned())))
+            })
+        })
+    }
+
+    /// The grid of the one pane `host` shows now, when it shows exactly one unzoomed tiled
+    /// pane: what a switch to another single-pane tab gives its pane (columns, rows, cell
+    /// pixels).
     pub(super) fn single_pane_grid(&self, host: usize) -> Option<(u16, u16, u16, u16)> {
         if self.slots.in_workspace() || host != self.active {
             return None;
         }
         let window = self.hosts[host].model.window()?;
+        if rex_rune::layout::any_zoomed(window) {
+            return None;
+        }
         let mut visible = window.layers.iter().flat_map(|layer| {
             layer.blocks.iter().filter_map(move |block| {
                 let id = block.block_id.as_deref()?;
-                rex_rune::layout::block_visible(window, layer, id).then_some(id)
+                rex_rune::layout::block_visible(window, layer, id)
+                    .then_some((layer.kind.as_str(), id))
             })
         });
-        let (Some(block), None) = (visible.next(), visible.next()) else {
+        let (Some(("tiled", block)), None) = (visible.next(), visible.next()) else {
             return None;
         };
         // The grid as laid out, as `Term::resize_if_owner` measures it, whether or not this

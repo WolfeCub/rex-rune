@@ -653,7 +653,7 @@ impl Term {
         let m = self.connection.model.lock().expect("terminal model");
         Status {
             live: m.connected && m.control_connected,
-            opening: !m.connected && m.opening,
+            opening: !m.connected && m.control_connected && m.opening,
             owner: m.owner,
             claiming: !m.owner
                 && self

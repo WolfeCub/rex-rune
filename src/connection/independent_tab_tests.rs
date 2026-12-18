@@ -501,6 +501,7 @@ async fn navigated(host: &HostConnection, id: u64, session: &str, window: Option
     host.commands
         .send(HostCommand::Navigate {
             id,
+            epoch: None,
             deadline: Instant::now() + Duration::from_secs(8),
             session: session.into(),
             window: window.map(str::to_owned),
@@ -571,6 +572,7 @@ async fn a_switch_claims_sizes_and_fetches_tickets_for_its_panes_in_one_go() {
         host.commands
             .send(HostCommand::Navigate {
                 id: 1,
+                epoch: Some(host.model.lock().unwrap().connection_epoch),
                 deadline: Instant::now() + Duration::from_secs(8),
                 session: R.into(),
                 window: None,
@@ -615,6 +617,424 @@ async fn a_switch_claims_sizes_and_fetches_tickets_for_its_panes_in_one_go() {
         assert!(at("session.own_block") < at("com.superlogical.terminal.resize"));
         assert!(at("com.superlogical.terminal.resize") < at("data.connect"));
     }
+}
+
+/// A `Navigate` carrying an older connection epoch is rejected before `attach`, `predial`, or
+/// any pipelined `bring_up` request can run on the new connection.
+#[tokio::test]
+async fn stale_epoch_navigation_is_rejected_without_pipelined_requests() {
+    let server = Server::start(Fake::with(vec![
+        (S, vec![tab("t", &[])], "t"),
+        (R, vec![tab("r", &["block:r1"])], "r"),
+    ]))
+    .await;
+    let host = server.spawn(false);
+    connected(&host).await;
+    let live_epoch = host.model.lock().unwrap().connection_epoch;
+    let from = log_len(&server);
+    host.commands
+        .send(HostCommand::Navigate {
+            id: 1,
+            epoch: Some(live_epoch.saturating_sub(1)),
+            deadline: Instant::now() + Duration::from_secs(8),
+            session: R.into(),
+            window: None,
+            claim: true,
+            size: Some((100, 30, 9, 18)),
+        })
+        .unwrap();
+    until(&host, |m| m.navigation_result == Some((1, false))).await;
+    let methods = navigation_rpcs(&server, from, R);
+    for forbidden in [
+        "session.attach",
+        "session.own_block",
+        "com.superlogical.terminal.resize",
+        "data.connect",
+    ] {
+        assert!(
+            !methods.iter().any(|m| m == forbidden),
+            "stale epoch Navigate must not send {forbidden}: {methods:?}"
+        );
+    }
+    assert_eq!(host.model.lock().unwrap().selected.as_deref(), Some(S));
+}
+
+/// `bring_up` never resizes a multi-pane split or claims in workspace-slot mode, and a
+/// background prefetch/view fetch never claims, resizes, or opens data tickets.
+#[tokio::test]
+async fn bring_up_never_resizes_split_or_workspace_slot_and_prefetch_never_claims() {
+    // 1. Multi-pane split: claims both panes and fetches both tickets, sends zero resize.
+    let server = Server::start(Fake::with(vec![
+        (S, vec![tab("t", &[])], "t"),
+        (R, vec![tab("r", &["block:r1", "block:r2"])], "r"),
+    ]))
+    .await;
+    let host = server.spawn(false);
+    connected(&host).await;
+    let from = log_len(&server);
+    host.commands
+        .send(HostCommand::Navigate {
+            id: 1,
+            epoch: Some(host.model.lock().unwrap().connection_epoch),
+            deadline: Instant::now() + Duration::from_secs(8),
+            session: R.into(),
+            window: None,
+            claim: true,
+            size: Some((100, 30, 9, 18)),
+        })
+        .unwrap();
+    until(&host, |m| m.navigation_result == Some((1, true))).await;
+    let methods = navigation_rpcs(&server, from, R);
+    assert!(methods.iter().any(|m| m == "session.own_block"));
+    assert!(
+        !methods
+            .iter()
+            .any(|m| m == "com.superlogical.terminal.resize"),
+        "a split tab must not receive the single-pane size guess: {methods:?}"
+    );
+    drop(host);
+
+    // 2. Workspace slot mode (`VisibleWindows` active): `bring_up` refuses `claim: true` and `size`.
+    let server = Server::start(Fake::with(vec![
+        (S, vec![tab("t", &[])], "t"),
+        (R, vec![tab("r", &["block:r1"])], "r"),
+    ]))
+    .await;
+    let host = server.spawn(false);
+    connected(&host).await;
+    host.commands
+        .send(HostCommand::VisibleWindows(Visible::Windows(vec![
+            VisibleWindow {
+                session: S.into(),
+                window: Some("t".into()),
+            },
+        ])))
+        .unwrap();
+    until(&host, |m| !m.visible_windows.is_empty()).await;
+    let from = log_len(&server);
+    host.commands
+        .send(HostCommand::Navigate {
+            id: 2,
+            epoch: Some(host.model.lock().unwrap().connection_epoch),
+            deadline: Instant::now() + Duration::from_secs(8),
+            session: R.into(),
+            window: None,
+            claim: true,
+            size: Some((100, 30, 9, 18)),
+        })
+        .unwrap();
+    until(&host, |m| m.navigation_result == Some((2, true))).await;
+    let methods = navigation_rpcs(&server, from, R);
+    assert!(
+        !methods.iter().any(|m| m == "session.own_block"),
+        "workspace slots must never take ownership in bring_up: {methods:?}"
+    );
+    assert!(
+        !methods
+            .iter()
+            .any(|m| m == "com.superlogical.terminal.resize"),
+        "workspace slots must never resize in bring_up: {methods:?}"
+    );
+    drop(host);
+
+    // 3. Background `FetchView` / `PrefetchViews` never claims, resizes, or fetches tickets.
+    let server = Server::start(Fake::with(vec![
+        (S, vec![tab("t", &[])], "t"),
+        (R, vec![tab("r", &["block:r1"])], "r"),
+    ]))
+    .await;
+    let host = server.spawn(false);
+    connected(&host).await;
+    let epoch = host.model.lock().unwrap().connection_epoch;
+    host.commands
+        .send(HostCommand::FetchView {
+            id: 9,
+            epoch,
+            deadline: Instant::now() + Duration::from_secs(8),
+            session: R.into(),
+        })
+        .unwrap();
+    until(&host, |m| m.views.contains_key(R)).await;
+    let methods = navigation_rpcs(&server, 0, R);
+    assert!(
+        methods.iter().any(|m| m == "session.view"),
+        "background view read uses session.view: {methods:?}"
+    );
+    for forbidden in [
+        "session.attach",
+        "session.own_block",
+        "com.superlogical.terminal.resize",
+        "data.connect",
+    ] {
+        assert!(
+            !methods.iter().any(|m| m == forbidden),
+            "background view fetch must never send {forbidden}: {methods:?}"
+        );
+    }
+}
+
+/// When earlier detached replies in `bring_up` error or arrive after the final awaited
+/// `data.connect`, the switch still completes and each missed step falls back to the normal path:
+/// owner stays un-updated (for `claim_visible`), missing tickets fall back to `HostCommand::Ticket`,
+/// and failed theme declarations fall back to `declare_themes`.
+#[tokio::test]
+async fn bring_up_falls_back_when_detached_replies_error_or_arrive_late() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let fallback_ticket_seen = Arc::new(tokio::sync::Notify::new());
+    let fallback_theme_seen = Arc::new(tokio::sync::Notify::new());
+    let ticket_notify = fallback_ticket_seen.clone();
+    let theme_notify = fallback_theme_seen.clone();
+    let server = tokio::spawn(async move {
+        let mut ws = accept(&listener, "rex.control.v1").await;
+        welcome(&mut ws, 37).await;
+        let mut seq = 1u64;
+        let mut held_r1_ticket: Option<Value> = None;
+        let mut r1_ticket_requests = 0usize;
+        let mut theme_requests = 0usize;
+        let r_view = || {
+            json!({
+                "session_id": R,
+                "label": R,
+                "revision": 1,
+                "active_window_id": "r",
+                "windows": [{
+                    "window_id": "r",
+                    "label": "r",
+                    "focused_block_id": "block:r1",
+                    "layers": [{
+                        "kind": "tiled",
+                        "bounds": [0, 0, 1, 1],
+                        "layout": {"type": "split", "direction": "horizontal", "ratio": 0.5,
+                            "first": {"type": "leaf", "block_id": "block:r1"},
+                            "second": {"type": "leaf", "block_id": "block:r2"}},
+                        "blocks": [
+                            {"block_id": "block:r1", "creator_name": activity::TERMINAL, "owner": "other"},
+                            {"block_id": "block:r2", "creator_name": activity::TERMINAL},
+                        ]
+                    }]
+                }]
+            })
+        };
+        while let Some(Ok(Message::Text(text))) = ws.next().await {
+            let req: Value = serde_json::from_str(&text).unwrap();
+            let method = req["method"].as_str().unwrap_or_default();
+            seq += 1;
+            match method {
+                "session.bootstrap" => {
+                    let mut b = serde_json::to_value(boot()).unwrap();
+                    b["attach_all"]["sessions"] = json!([
+                        {"session_id": S, "label": S},
+                        {"session_id": R, "label": R},
+                    ]);
+                    reply(&mut ws, &req, seq, b).await;
+                }
+                "session.attach" if req["payload"]["session_id"] == R => {
+                    reply(
+                        &mut ws,
+                        &req,
+                        seq,
+                        json!({"client_id": "client:test", "view": r_view()}),
+                    )
+                    .await;
+                }
+                "session.view" => {
+                    reply(&mut ws, &req, seq, r_view()).await;
+                }
+                "session.own_block" => {
+                    send(
+                        &mut ws,
+                        json!({"type": "response", "id": req["id"], "seq": seq,
+                            "error": {"code": "conflict", "status": 409, "message": "busy"}}),
+                    )
+                    .await;
+                }
+                "com.superlogical.terminal.set_theme" => {
+                    theme_requests += 1;
+                    if theme_requests == 1 {
+                        // First (pipelined) attempt fails with an API error.
+                        send(
+                            &mut ws,
+                            json!({"type": "response", "id": req["id"], "seq": seq,
+                                "error": {"code": "conflict", "status": 409, "message": "try again"}}),
+                        )
+                        .await;
+                    } else {
+                        // Fallback `declare_themes` retries and succeeds.
+                        reply(&mut ws, &req, seq, json!({})).await;
+                        theme_notify.notify_one();
+                    }
+                }
+                "data.connect" if req["payload"]["block_id"] == "block:r1" => {
+                    r1_ticket_requests += 1;
+                    if r1_ticket_requests == 1 {
+                        // Hold the detached reply until after `block:r2`'s awaited reply so
+                        // `bring_up`'s `try_recv()` sees it missing.
+                        held_r1_ticket = Some(req);
+                    } else {
+                        reply(
+                            &mut ws,
+                            &req,
+                            seq,
+                            json!({"ticket": "fallback-r1", "expires_in_ms": 30_000}),
+                        )
+                        .await;
+                        ticket_notify.notify_one();
+                    }
+                }
+                "data.connect" if req["payload"]["block_id"] == "block:r2" => {
+                    reply(
+                        &mut ws,
+                        &req,
+                        seq,
+                        json!({"ticket": "early-r2", "expires_in_ms": 30_000}),
+                    )
+                    .await;
+                    if let Some(late) = held_r1_ticket.take() {
+                        seq += 1;
+                        reply(
+                            &mut ws,
+                            &late,
+                            seq,
+                            json!({"ticket": "late-r1", "expires_in_ms": 30_000}),
+                        )
+                        .await;
+                    }
+                }
+                _ => reply(&mut ws, &req, seq, json!({})).await,
+            }
+        }
+    });
+
+    let mut theme = SetTheme::new();
+    theme.background = Some("#001528".into());
+    let host = HostConnection::spawn(endpoint, None, None, None, true, Some(theme));
+    connected(&host).await;
+    let epoch = host.model.lock().unwrap().connection_epoch;
+    host.commands
+        .send(HostCommand::Navigate {
+            id: 1,
+            epoch: Some(epoch),
+            deadline: Instant::now() + Duration::from_secs(8),
+            session: R.into(),
+            window: None,
+            claim: true,
+            size: None,
+        })
+        .unwrap();
+    until(&host, |m| m.navigation_result == Some((1, true))).await;
+
+    // 1. Failed `own_block` left `block:r1`'s owner as "other" and `block:r2` unowned, so UI
+    //    `claim_visible` can fall back.
+    {
+        let m = host.model.lock().unwrap();
+        let blocks = &m.views[R].windows[0].layers[0].blocks;
+        assert_eq!(blocks[0].owner.as_deref(), Some("other"));
+        assert_eq!(blocks[1].owner.as_deref(), None);
+    }
+
+    // 2. Missing detached `data.connect` for `block:r1` fell back to `HostCommand::Ticket`.
+    tokio::time::timeout(Duration::from_secs(5), fallback_ticket_seen.notified())
+        .await
+        .expect("block:r1 should fall back to asking for its own data.connect ticket");
+
+    // 3. Failed pipelined `SetTheme` was not recorded in `state.themed`, so `declare_themes`
+    //    fell back and declared the theme on the unowned block.
+    tokio::time::timeout(Duration::from_secs(5), fallback_theme_seen.notified())
+        .await
+        .expect("failed pipelined SetTheme should fall back to declare_themes");
+    until(&host, |m| m.theme_declared).await;
+    drop(host);
+    server.abort();
+}
+
+/// If the control connection drops during `bring_up`'s awaited `data.connect`, navigation fails
+/// instead of reporting success on a dead socket, and `early_tickets` are cleared.
+#[tokio::test]
+async fn bring_up_propagates_transport_drop_instead_of_reporting_success() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let dropped_on_connect = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let dropped_flag = dropped_on_connect.clone();
+    let server = tokio::spawn(async move {
+        let mut ws = accept(&listener, "rex.control.v1").await;
+        welcome(&mut ws, 37).await;
+        let mut seq = 1u64;
+        while let Some(Ok(Message::Text(text))) = ws.next().await {
+            let req: Value = serde_json::from_str(&text).unwrap();
+            let method = req["method"].as_str().unwrap_or_default();
+            seq += 1;
+            match method {
+                "session.bootstrap" => {
+                    let mut b = serde_json::to_value(boot()).unwrap();
+                    b["attach_all"]["sessions"] = json!([
+                        {"session_id": S, "label": S},
+                        {"session_id": R, "label": R},
+                    ]);
+                    reply(&mut ws, &req, seq, b).await;
+                }
+                "session.attach" if req["payload"]["session_id"] == R => {
+                    reply(
+                        &mut ws,
+                        &req,
+                        seq,
+                        json!({"client_id": "client:test", "view": {
+                            "session_id": R,
+                            "label": R,
+                            "revision": 1,
+                            "active_window_id": "r",
+                            "windows": [{
+                                "window_id": "r",
+                                "label": "r",
+                                "focused_block_id": "block:r1",
+                                "layers": [{
+                                    "kind": "tiled",
+                                    "bounds": [0, 0, 1, 1],
+                                    "layout": {"type": "leaf", "block_id": "block:r1"},
+                                    "blocks": [{"block_id": "block:r1", "creator_name": activity::TERMINAL}]
+                                }]
+                            }]
+                        }}),
+                    )
+                    .await;
+                }
+                "data.connect" => {
+                    // Drop the control socket mid-`bring_up`.
+                    dropped_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                    drop(ws);
+                    return;
+                }
+                _ => reply(&mut ws, &req, seq, json!({})).await,
+            }
+        }
+    });
+
+    let host = HostConnection::spawn(endpoint, None, None, None, false, None);
+    connected(&host).await;
+    let epoch = host.model.lock().unwrap().connection_epoch;
+    host.commands
+        .send(HostCommand::Navigate {
+            id: 1,
+            epoch: Some(epoch),
+            deadline: Instant::now() + Duration::from_secs(8),
+            session: R.into(),
+            window: None,
+            claim: true,
+            size: Some((100, 30, 9, 18)),
+        })
+        .unwrap();
+    until(&host, |m| m.navigation_result == Some((1, false))).await;
+    assert!(
+        dropped_on_connect.load(std::sync::atomic::Ordering::SeqCst),
+        "failure must come from transport drop during bring_up's data.connect"
+    );
+    {
+        let m = host.model.lock().unwrap();
+        assert_eq!(m.selected.as_deref(), Some(S));
+        assert!(m.early_tickets.is_empty());
+    }
+    drop(host);
+    let _ = server.await;
 }
 
 #[tokio::test]

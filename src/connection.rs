@@ -569,6 +569,9 @@ pub struct Model {
     /// lost tracked reference, or fresh snapshot/reconnect); monotonic so the UI
     /// reconciles once.
     pub copy_ended_epoch: u64,
+    /// The pane's first stream is still opening: nothing drawn yet and nothing failed. Set by
+    /// the worker that creates the pane, cleared by its first frame or first failure.
+    pub opening: bool,
 }
 
 #[derive(Clone)]
@@ -1835,6 +1838,11 @@ impl PaneShared {
         });
         self.host_wake.notify();
     }
+    /// A stream that ended or could not start: a pane still opening now shows the strip.
+    fn failed(&self, status: impl Into<String>) {
+        self.update(|m| m.opening = false);
+        self.status(status, false);
+    }
 }
 
 enum DataCommand {
@@ -2541,6 +2549,7 @@ fn reconcile(
             block: id.clone(),
             owner: block.owner.as_deref() == Some(&model.client_id),
             control_connected: model.connected,
+            opening: true,
             ..Default::default()
         }));
         let (wake, receiver) = flume::bounded(1);
@@ -5987,7 +5996,7 @@ async fn run_data(
     let mut renderer = match Renderer::new() {
         Ok(r) => r,
         Err(e) => {
-            shared.status(format!("Renderer failed: {e:#}"), false);
+            shared.failed(format!("Renderer failed: {e:#}"));
             return;
         }
     };
@@ -6312,7 +6321,7 @@ async fn run_data(
                                 if ended > m.copy_ended_epoch {
                                     m.copy_ended_epoch = ended;
                                 }
-                                if !m.connected { m.connected = true; m.status = "Live · snapshot restored".into(); transitioned = true; }
+                                if !m.connected { m.connected = true; m.opening = false; m.status = "Live · snapshot restored".into(); transitioned = true; }
                                 if let Some(code) = stream.exit_code { m.status = format!("Process exited · {code}"); }
                             });
                             if transitioned { shared.host_wake.notify(); }
@@ -6331,10 +6340,10 @@ async fn run_data(
                     .downcast_ref::<wire::DataClosed>()
                     .is_some_and(|closed| closed.code == Some(4000))
                 {
-                    shared.status("Terminal closed on the server", false);
+                    shared.failed("Terminal closed on the server");
                     return;
                 }
-                shared.status(format!("Reconnecting · {error:#}"), false);
+                shared.failed(format!("Reconnecting · {error:#}"));
                 tokio::time::sleep(Duration::from_secs(1)).await;
             }
         }

@@ -781,3 +781,40 @@ fn draw(size: (f32, f32), prefix: &str) {
     camera.snap(&mut rt, &format!("{prefix}-light"));
     std::fs::remove_file(&rt.state.settings_path).ok();
 }
+
+/// A pane still opening its first stream is blank, not reconnecting: no strip until it fails.
+#[test]
+fn a_pane_opening_its_first_stream_has_no_reconnecting_strip() {
+    let (mut ws, _host) = tabbed_workspace("split");
+    programmes(&mut ws);
+    let (sender, _sent) = flume::unbounded();
+    framed_terminal(&mut ws, "block:b", &sender, b"$ prompt");
+    framed_terminal(&mut ws, "block:c", &sender, b"$ prompt");
+    {
+        let mut m = ws.terminals[&ws.term_key("block:b")]
+            .connection
+            .model
+            .lock()
+            .unwrap();
+        m.connected = false;
+        m.opening = true;
+        m.status = "Restoring terminal…".into();
+    }
+    let mut rt = runtime_at(ws, (1200., 800.));
+    settle(&mut rt);
+    assert!(
+        !has(&rt, "strip-action:block:b"),
+        "opening is not reconnecting"
+    );
+    rt.update(|s, _| {
+        let key = s.term_key("block:b");
+        let mut m = s.terminals[&key].connection.model.lock().unwrap();
+        m.opening = false;
+        m.status = "Reconnecting · refused".into();
+    });
+    settle(&mut rt);
+    assert!(
+        has(&rt, "strip-action:block:b"),
+        "a failed first open offers Retry"
+    );
+}

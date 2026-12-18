@@ -276,6 +276,9 @@ pub fn metrics_in(size: f32, font: &Typography, weights: &[u16]) -> Metrics {
 
 pub struct Status {
     pub live: bool,
+    /// Not live yet because the stream is still opening: nothing drawn and nothing failed. Such a
+    /// pane is blank, not reconnecting, so it shows no strip.
+    pub opening: bool,
     pub owner: bool,
     pub status: String,
 }
@@ -642,6 +645,7 @@ impl Term {
         let m = self.connection.model.lock().expect("terminal model");
         Status {
             live: m.connected && m.control_connected,
+            opening: !m.connected && m.opening,
             owner: m.owner,
             status: m.status.clone(),
         }
@@ -2769,6 +2773,7 @@ mod tests {
     fn an_owner_waits_once_per_live_ownership_epoch_and_a_non_owner_never_waits() {
         let status = |live, owner| Status {
             live,
+            opening: false,
             owner,
             status: String::new(),
         };
@@ -2835,6 +2840,7 @@ mod tests {
     fn a_wait_that_runs_out_ends_once_even_if_the_size_never_comes() {
         let status = Status {
             live: true,
+            opening: false,
             owner: true,
             status: String::new(),
         };

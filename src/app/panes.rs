@@ -397,7 +397,8 @@ fn pane_word_el(
     }
 }
 
-/// The exception strip for a pane that is reconnecting, with its Retry action.
+/// The exception strip for a pane that is reconnecting, with its Retry action. A pane still
+/// opening its first stream is blank, not reconnecting, and has none.
 pub(super) fn strip(s: &Workspace, block: &str, width: f32, m: &Metrics) -> Option<El> {
     strip_in(s, s.slot_ctx(None)?, block, width, m)
 }
@@ -407,7 +408,7 @@ fn strip_in(s: &Workspace, cx: SlotCtx<'_>, block: &str, width: f32, m: &Metrics
     let slot = cx.id;
     let t = s.terminals.get(&key)?;
     let status = t.status();
-    if status.live {
+    if status.live || status.opening {
         return None;
     }
     let hidden = t.hidden_rows(m.cell);

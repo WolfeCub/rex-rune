@@ -175,7 +175,9 @@ fn lowered_in(
     block: &str,
     t: &Term,
 ) -> bool {
-    !t.status().live
+    let status = t.status();
+    !status.live
+        && !status.opening
         && match pane_header::placement_in(s, cx, window, block) {
             Placement::Slot => false,
             Placement::Row => {

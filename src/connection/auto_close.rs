@@ -1,7 +1,12 @@
 //! Auto-close a disposable `-e`/`--exec` session when its launched command exits and the
 //! session has no blocks or windows left (#454). Only the session this connection created
 //! for the launch is tracked; reconnect forgets it, and the one close request goes to the
-//! UI, which sends it through `Workspace::send_close` with Undo close as usual.
+//! UI, which sends it through `Workspace::send_close`. The close is only for that empty,
+//! windowless session, so nothing is lost, and asks for no undo hold: Rex's session.destroy
+//! contract holds undo only for a session with a window. The UI rechecks the view revision
+//! from the empty inventory right before sending; the API has no conditional destroy, so
+//! another client can still create a block or window between that check and the server
+//! applying the close.
 use super::{
     Client, Shared,
     session_close::{self, Blocks},
@@ -16,12 +21,14 @@ use std::{
 /// How long the one `session.list_blocks` read waits before giving up without closing.
 pub const TIMEOUT: Duration = Duration::from_secs(3);
 
-/// The close the worker asks the UI to send through `Workspace::send_close`, held for Undo
-/// close as usual. It is valid only on `epoch`, taken once and never retried.
+/// The close the worker asks the UI to send through `Workspace::send_close`. It is valid
+/// only on `epoch` and while the session's view is still `view_revision` with no windows;
+/// taken once and never retried.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CloseRequest {
     pub epoch: u64,
     pub session: String,
+    pub view_revision: u64,
 }
 
 #[derive(Default)]
@@ -173,16 +180,20 @@ impl Tracker {
             return;
         }
         shared.update(|m| {
-            let ready = m.connected
+            let revision = m
+                .views
+                .get(&reply.session)
+                .filter(|view| view.windows.is_empty())
+                .map(|view| view.revision);
+            if let Some(view_revision) = revision
+                && m.connected
                 && m.connection_epoch == reply.epoch
                 && m.sessions.iter().any(|s| s.session_id == reply.session)
-                && m.views
-                    .get(&reply.session)
-                    .is_some_and(|view| view.windows.is_empty());
-            if ready {
+            {
                 m.auto_close = Some(CloseRequest {
                     epoch: reply.epoch,
                     session: reply.session,
+                    view_revision,
                 });
             }
         });

@@ -182,13 +182,16 @@ fn a_command_launch_leaves_the_hosts_remembered_session_alone() {
 #[test]
 fn a_disposable_exec_session_auto_closes_once_through_send_close() {
     use rex_rune::connection::auto_close::CloseRequest;
+    use rex_rune::settings::interface::UndoClose;
     use rexrs::api::session::ViewResponse;
 
     const EPOCH: u64 = 7;
+    const REVISION: u64 = 4;
     let created = "session:00000000-0000-0000-0000-000000000004";
 
-    let fixture = |view: Option<ViewResponse>, request: CloseRequest| {
+    let fixture = |view: Option<ViewResponse>, request: CloseRequest, undo_close: UndoClose| {
         let mut ws = workspace();
+        ws.settings.interface.undo_close = undo_close;
         let commands = capture_host(&mut ws, 0);
         let model = &mut ws.hosts[0].model;
         model.connected = true;
@@ -201,12 +204,17 @@ fn a_disposable_exec_session_auto_closes_once_through_send_close() {
         ws.hosts[0].connection.model.lock().unwrap().auto_close = Some(request);
         (ws, commands)
     };
+    let empty_view = || ViewResponse {
+        revision: REVISION,
+        ..Default::default()
+    };
 
     let request = CloseRequest {
         epoch: EPOCH,
         session: created.into(),
+        view_revision: REVISION,
     };
-    let (mut ws, commands) = fixture(Some(ViewResponse::default()), request.clone());
+    let (mut ws, commands) = fixture(Some(empty_view()), request.clone(), UndoClose::Off);
     ws.sync(0, &mut rune::Tx::default());
     assert!(matches!(
         commands.try_recv(),
@@ -214,29 +222,43 @@ fn a_disposable_exec_session_auto_closes_once_through_send_close() {
             kind: rex_rune::connection::HumanClose::Session,
             payload,
             epoch: Some(epoch),
-            undo_for_secs: None,
+            undo_for_secs: Some(0),
         }) if payload == serde_json::json!({"session_id": created}) && epoch == EPOCH
     ));
     assert!(commands.is_empty(), "one close only");
-    assert!(ws.undo_until.contains_key(&ws.hosts[0].id));
+    assert!(
+        !ws.undo_until.contains_key(&ws.hosts[0].id),
+        "an empty, windowless session cannot be held for Undo close"
+    );
+    assert!(
+        ws.undo_close_blocked().is_some(),
+        "the auto-close never offers Undo close when the limit is Off"
+    );
     ws.sync(0, &mut rune::Tx::default());
     assert!(commands.is_empty(), "the request is taken once");
 
     for (view, request) in [
         (
-            Some(ViewResponse::default()),
+            Some(empty_view()),
             CloseRequest {
                 epoch: EPOCH - 1,
-                session: created.into(),
+                ..request.clone()
             },
         ),
         (
             Some(
                 serde_json::from_value(
-                    serde_json::json!({"windows":[{"window_id":"w"}], "revision":2}),
+                    serde_json::json!({"windows":[{"window_id":"w"}], "revision":REVISION}),
                 )
                 .unwrap(),
             ),
+            request.clone(),
+        ),
+        (
+            Some(ViewResponse {
+                revision: REVISION + 1,
+                ..Default::default()
+            }),
             request.clone(),
         ),
         (
@@ -244,12 +266,16 @@ fn a_disposable_exec_session_auto_closes_once_through_send_close() {
             CloseRequest {
                 epoch: EPOCH,
                 session: "session:missing".into(),
+                view_revision: REVISION,
             },
         ),
     ] {
-        let (mut ws, commands) = fixture(view, request);
+        let (mut ws, commands) = fixture(view, request, UndoClose::Off);
         ws.sync(0, &mut rune::Tx::default());
-        assert!(commands.is_empty(), "stale or changed state sends nothing");
+        assert!(
+            commands.is_empty(),
+            "stale, advanced or changed state sends nothing"
+        );
     }
 }
 

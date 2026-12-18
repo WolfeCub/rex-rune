@@ -93,6 +93,29 @@ fn title_dir_and_hold_shape_the_session_without_a_command() {
         untitled.disposable,
         "an --exec launch without --hold closes its empty session"
     );
+    let titled_exec = parse(&["rex-rune", "--title", "Htop", "-e", "htop"])
+        .unwrap()
+        .new_session(None)
+        .unwrap();
+    assert_eq!(
+        (
+            titled_exec.label.as_deref(),
+            titled_exec.tab_label.as_deref()
+        ),
+        (Some("Htop"), Some("Htop"))
+    );
+    assert!(
+        titled_exec.disposable,
+        "--title names a disposable --exec session without --new"
+    );
+    assert!(
+        !parse(&["rex-rune", "--title", "Htop"])
+            .unwrap()
+            .new_session(None)
+            .unwrap()
+            .disposable,
+        "--title alone creates a shell session that stays open"
+    );
     assert!(
         !parse(&["rex-rune", "--hold", "-e", "htop"])
             .unwrap()
@@ -787,6 +810,11 @@ async fn a_disposable_exec_session_closes_once_after_its_command_exits() {
             .is_none(),
         "a disposable launch uses Rex's own command exit"
     );
+    let waiting = requests_until_sentinel(&mut server, &host).await;
+    assert!(
+        waiting.is_empty(),
+        "no inventory while the launched block is still in the view: {waiting:?}"
+    );
 
     server.set_empty();
     server.block_closed(LAUNCHED_BLOCK);
@@ -794,6 +822,7 @@ async fn a_disposable_exec_session_closes_once_after_its_command_exits() {
     let request = wait_auto_close(&host).await;
     assert_eq!(request.session, LAUNCHED_SESSION);
     assert_eq!(request.epoch, host.model.lock().unwrap().connection_epoch);
+    assert_eq!(request.view_revision, 2);
     let sent = server.drain_requests();
     let inventories: Vec<_> = sent
         .iter()
@@ -802,13 +831,14 @@ async fn a_disposable_exec_session_closes_once_after_its_command_exits() {
     assert_eq!(inventories.len(), 1);
     assert_eq!(inventories[0].1, json!({"session_id": LAUNCHED_SESSION}));
 
-    // The UI sends the one close through Workspace::send_close's HostCommand::Close.
+    // The UI sends the one close through Workspace::send_close's HostCommand::Close,
+    // asking for no undo hold: Rex holds undo only for a session with a window.
     host.commands
         .send(HostCommand::Close {
             kind: HumanClose::Session,
             payload: json!({"session_id": request.session}),
             epoch: Some(request.epoch),
-            undo_for_secs: None,
+            undo_for_secs: Some(0),
         })
         .unwrap();
     until(&host, |m| m.sessions.is_empty()).await;
@@ -818,10 +848,7 @@ async fn a_disposable_exec_session_closes_once_after_its_command_exits() {
         .filter(|(method, _)| method == "session.destroy")
         .collect();
     assert_eq!(destroys.len(), 1);
-    assert_eq!(
-        destroys[0].1,
-        json!({"session_id": LAUNCHED_SESSION, "undoable": true})
-    );
+    assert_eq!(destroys[0].1, json!({"session_id": LAUNCHED_SESSION}));
     assert!(
         sent.iter()
             .all(|(method, _)| method != "session.list_blocks"),

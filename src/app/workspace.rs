@@ -2840,10 +2840,12 @@ impl Workspace {
         }
     }
 
-    /// Sends a person's close. Rex holds it for Undo close as long as the Undo Close time
-    /// limit says, or as long as `hold` asks when a close skipped its question (#223): that
-    /// close keeps its 10 minutes whatever the limit, because Undo close is its safety net.
-    /// With the limit Off nothing is held and the programs end at once.
+    /// Sends a person's close, or the auto-close of an empty windowless disposable session
+    /// (`undo_for_secs: Some(0)`, which sets no undo hold or `undo_until`). Rex holds a
+    /// person's close for Undo close as long as the Undo Close time limit says, or as long
+    /// as `hold` asks when a close skipped its question (#223): that close keeps its 10
+    /// minutes whatever the limit, because Undo close is its safety net. With the limit Off
+    /// nothing is held and the programs end at once.
     pub(super) fn send_close(&mut self, host: usize, kind: HumanClose, payload: Value, hold: Hold) {
         use rex_rune::connection::{
             DEFAULT_UNDO_CLOSE_SECS, UNDO_CLOSE_MIN_API_REVISION, UNDO_CLOSE_SECS_MIN_API_REVISION,
@@ -3206,8 +3208,10 @@ impl Workspace {
     }
 
     /// The one close for a disposable `-e`/`--exec` session whose launched command exited
-    /// and left its session with no blocks or windows. Sent through `send_close` so Undo
-    /// close and the settled hold behave as usual; stale or changed state sends nothing.
+    /// and left its session with no blocks or windows. Sent through `send_close`, which
+    /// closes nothing but that empty, windowless session; no undo hold is asked for because
+    /// Rex holds undo only for a session with a window. Stale, advanced or changed state
+    /// sends nothing.
     fn finish_auto_close(
         &mut self,
         index: usize,
@@ -3221,10 +3225,9 @@ impl Workspace {
                     .sessions
                     .iter()
                     .any(|session| session.session_id == request.session)
-                && model
-                    .views
-                    .get(&request.session)
-                    .is_some_and(|view| view.windows.is_empty())
+                && model.views.get(&request.session).is_some_and(|view| {
+                    view.windows.is_empty() && view.revision == request.view_revision
+                })
         };
         if !ready {
             return;
@@ -3235,7 +3238,7 @@ impl Workspace {
             json!({"session_id": request.session}),
             Hold {
                 epoch: Some(request.epoch),
-                undo_for_secs: None,
+                undo_for_secs: Some(0),
             },
         );
     }

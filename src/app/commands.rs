@@ -469,7 +469,7 @@ fn split_id(way: SplitWay) -> &'static str {
 pub(super) const UNDO_CLOSE_OFF: &str = "Undo close is off in Settings → Interface";
 
 impl Workspace {
-    fn undo_close_blocked(&self) -> Option<&'static str> {
+    pub(super) fn undo_close_blocked(&self) -> Option<&'static str> {
         let model = self.model();
         if !model.connected {
             Some(UNDO_CLOSE_DISCONNECTED)

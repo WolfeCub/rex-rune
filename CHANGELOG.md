@@ -4,7 +4,7 @@
 
 ### Added
 
-- **Disposable `--exec` sessions close when their command exits ([#454](https://github.com/shuv1337/rex-rune/issues/454)).** A session created by `-e`/`--exec` without `--hold`, `--keep-session` or `--new` now closes automatically once its launched command's block exits and the session has no blocks or windows left, through the normal session close so Undo close applies. Sessions with remaining tabs, blocks or detached blocks stay open, and a reconnect or another connection epoch never closes them. Plain launches, `--new`, `--hold` and `--keep-session` sessions are unchanged. Thanks to [@ehab-oss](https://github.com/ehab-oss) for the issue and specification.
+- **Disposable `--exec` sessions close when their command exits ([#454](https://github.com/shuv1337/rex-rune/issues/454)).** A session created by `-e`/`--exec` without `--hold`, `--keep-session` or `--new` now closes automatically once its launched command's block exits and the session has no blocks or windows left. The close goes through the normal session close path and closes only that empty, windowless session, so nothing is lost; it asks for no undo hold. Closing the running tab or pane by hand also leads to the auto-close, while a quickly failing command keeps its window and session open. Sessions with remaining tabs, blocks or detached blocks stay open, and a reconnect or another connection epoch never closes them. Plain launches, `--new`, `--hold` and `--keep-session` sessions are unchanged. Thanks to [@ehab-oss](https://github.com/ehab-oss) for the issue and specification.
 
 ### Changed
 

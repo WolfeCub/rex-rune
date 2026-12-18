@@ -305,9 +305,9 @@ owner): on, off, resize, maximize, rounded corners, effect toggled in the deskto
 | --- | --- | --- | --- |
 | **0. Spike** (no merge) | On headless Hyprland and virtual KWin: Rune's own `examples/material_check.rs` (run from an upstream checkout at `b6370e54`, as `vendor/rune/README.md` describes for tests), then a throwaway branch with the few lines in `view`. Settles whether Rune's toplevel path works, the three risks in "Region" and the capture route for KWin. | Half a day | This is where the unknowns are |
 | **PR 1. Wayland** | Setting and persistence, `platform::chrome::blur`, the material on the window element, Settings row and search, generic fallback sentence, docs, headless tests, the script's `hyprland`, `kwin`, `labwc` and `sway` legs. Covers KWin (5.x to 6.8), Hyprland 0.56+, GNOME 51+, niri 26.04+, COSMIC 1.11+. | About 250 lines of Rust, 450 of tests, 300 of Python, docs | Medium-low. Rune's toplevel path is unconfirmed upstream; corner fidelity. No server, protocol or default-path change. |
-| **PR 2. Named desktops** | `Desktop` detection and the `DesktopRules` sentences, the how-to checked on each named version, optionally `--background-blur` and the read-only Hyprland check (questions 4 and 5). | About 150 lines with tests, docs | Low |
-| **3. X11 property** (only on request) | `_KDE_NET_WM_BLUR_BEHIND_REGION` on Rex's X11 window: KWin on X11 (Plasma 6.7 and older) and picom builds after 2026-09-22. Window id through `App::on_window`, reapplied after the recreation `set_window_transparent` causes on X11, rects in device pixels rebuilt on resize, deleted when off. A picom leg under Xvfb. | About 250 lines with tests, 150 of Python | Low-medium, and shrinking value: Plasma 6.8 has no X11 session, picom's support is unreleased |
-| **Later** | macOS and Windows, each after Background opacity exists there (`TRANSLUCENT_WINDOW` is Linux-only today). macOS strength needs the private `CGSSetWindowBackgroundBlurRadius` (what Ghostty and Alacritty use; Rune's winit already links it; breaks without notice and is refused by the Mac App Store) or settles for `NSVisualEffectView` through `El::system_material`, which has no strength. Windows has Acrylic through Rune's `WindowBackdrop`. [15][16] | Not estimated | Its own plan |
+| **PR 2. Named desktops** | `Desktop` detection and the `DesktopRules` sentences, the how-to checked on each named version, the read-only Hyprland check and the niri xray sentence (decisions 4 and 7), and `--background-blur` if decision 5 says yes. | About 150 lines with tests, docs | Low |
+| **3. X11 property** (deferred by the owner) | `_KDE_NET_WM_BLUR_BEHIND_REGION` on Rex's X11 window: KWin on X11 (Plasma 6.7 and older) and picom builds after 2026-09-22. Window id through `App::on_window`, reapplied after the recreation `set_window_transparent` causes on X11, rects in device pixels rebuilt on resize, deleted when off. A picom leg under Xvfb. | About 250 lines with tests, 150 of Python | Low-medium, and shrinking value: Plasma 6.8 has no X11 session, picom's support is unreleased |
+| **Later** (macOS deferred by the owner) | macOS and Windows, each after Background opacity exists there (`TRANSLUCENT_WINDOW` is Linux-only today). macOS strength needs the private `CGSSetWindowBackgroundBlurRadius` (what Ghostty and Alacritty use; Rune's winit already links it; breaks without notice and is refused by the Mac App Store) or settles for `NSVisualEffectView` through `El::system_material`, which has no strength. Windows has Acrylic through Rune's `WindowBackdrop`. [15][16] | Not estimated | Its own plan |
 
 What we will not do:
 
@@ -320,22 +320,20 @@ What we will not do:
 - Drive GNOME extensions such as Blur my Shell.
 - Send anything to a Rex server, or change the declared terminal theme.
 
-## Open questions for the owner
+## Owner decisions (2026-12-18)
 
-1. **Switch or slider on Linux?** Recommended: a switch, with the 0 to 200 value kept in the file for
-   macOS and parity. The alternative is the literal 0 to 200% stepper with the helper "The desktop
-   sets the strength", where every value above 0 looks the same.
-2. **What does off mean where the desktop blurs anyway?** Recommended: off sends nothing, which is
-   today's behaviour, so Hyprland, SwayFX and picom users keep the blur they already get. The
-   alternative (an empty region, which on Hyprland forces a sharp background) makes "0% means no blur"
-   literally true there but changes how existing translucent windows look after an update.
-3. **Build stage 3 (X11) at all?** It serves Plasma 6.7 and older on X11 and unreleased picom.
-4. **May Rex read Hyprland's `decoration:blur:enabled` over its IPC socket** (read-only) so Settings
-   can say "Hyprland's blur is off" instead of showing a switch that does nothing?
-5. **A `--background-blur` launch option**, to match `--background-opacity`?
-6. **macOS, when it comes:** the private API with real strength (as the official client's slider
-   implies), or public AppKit materials without it?
-7. **niri's xray default:** is a docs note enough, or should Settings name it when the desktop is niri?
+1. **Switch on Linux (accepted).** A switch, with the 0 to 200 value kept in the file for later
+   platforms and parity.
+2. **Off sends nothing (accepted).** Today's behaviour; Hyprland, SwayFX and picom users keep the blur
+   their desktop already applies.
+3. **X11 (stage 3): deferred.** Not built now; revisit only on request.
+4. **Read-only Hyprland check (accepted).** Rex may read `decoration:blur:enabled` over Hyprland's IPC
+   socket, read-only, so Settings can say "Hyprland's blur is off". Lands in PR 2.
+5. **`--background-blur` launch option: still open.** Not part of PR 1; decide before PR 2.
+6. **macOS: deferred.** No choice between the private API and AppKit materials until macOS has
+   Background opacity and its own plan.
+7. **niri xray (accepted: name it).** Settings names niri's wallpaper-only default when the desktop is
+   niri (PR 2), in addition to the docs note.
 
 ## Sources
 

@@ -247,10 +247,13 @@ launch reopens. `--dir` names a folder on the server's machine (a relative one
 is taken from the current folder; Rex starts in home if it is missing). Without
 `--hold`, Rex closes the command's terminal and tab when it exits, unless it
 failed within about a quarter of a second, which Rex keeps open so the error
-can be read; the session stays on the server, empty, and the Rex Rune window
-stays open. `--app-id` sets the window's app id or X11 class on Linux and the
-BSDs; macOS and Windows ignore it. Checked against Rex 1.0.2-snapshot.3043 (API
-37) and an older snapshot that negotiates API 21.
+can be read. Rex Rune then closes the disposable session automatically once it
+has no blocks or windows left, unless `--keep-session` or `--new` was given or
+another tab, block or detached block remains; the close uses the usual session
+close with Undo close, and reconnect leaves the session alone. The Rex Rune
+window stays open. `--app-id` sets the window's app id or X11 class on Linux and
+the BSDs; macOS and Windows ignore it. Checked against Rex 1.0.2-snapshot.3043
+(API 37) and an older snapshot that negotiates API 21.
 
 ### Use as the default terminal (xdg-terminal-exec)
 
@@ -263,9 +266,10 @@ first line of `~/.config/xdg-terminals.list` (create the file if needed).
 A launch that runs a program opens a new Rex Rune window with its own new
 session on the active host; it does not reuse an open window. When the program
 exits, its terminal closes (or stays, with `--hold`, or after a quick failure),
-and the empty session and the window stay until you close them. Opening the
-terminal with no program runs plain `rex-rune`, which opens the saved workspace
-as usual.
+and the empty disposable session closes automatically unless `--keep-session`
+or `--new` was given or another tab or block remains. The Rex Rune window stays
+open; Undo close applies as usual. Opening the terminal with no program runs
+plain `rex-rune`, which opens the saved workspace as usual.
 
 ### Session and tab links
 

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- **Disposable `--exec` sessions close when their command exits ([#454](https://github.com/shuv1337/rex-rune/issues/454)).** A session created by `-e`/`--exec` without `--hold`, `--keep-session` or `--new` now closes automatically once its launched command's block exits and the session has no blocks or windows left, through the normal session close so Undo close applies. Sessions with remaining tabs, blocks or detached blocks stay open, and a reconnect or another connection epoch never closes them. Plain launches, `--new`, `--hold` and `--keep-session` sessions are unchanged. Thanks to [@ehab-oss](https://github.com/ehab-oss) for the issue and specification.
+
 ### Changed
 
 - **musl and Alpine Linux ([#450](https://github.com/shuv1337/rex-rune/issues/450)).** The install guide no longer calls musl unsupported: the prebuilt downloads still need glibc, and [Building on musl](docs/building.md#musl-alpine-linux) explains how to build Rex Rune from source on Alpine and other musl systems. On a musl build, the release installer's glibc check no longer calls a glibc-only function, so the client compiles there unchanged and Update now explains that releases are built for glibc. Thanks to Alexandru Ungur ([@alexaandru](https://github.com/alexaandru)) for packaging Rex Rune for Alpine ([aports!114108](https://gitlab.alpinelinux.org/alpine/aports/-/merge_requests/114108)) and for the patches.

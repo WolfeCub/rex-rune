@@ -62,6 +62,26 @@
           "state": "unsupported"
         }
       ]
+    },
+    {
+      "id": "agy",
+      "detected": true,
+      "items": [
+        {
+          "kind": "skill",
+          "path": "/home/user/.agents/skills/rex",
+          "state": "missing"
+        },
+        {
+          "kind": "hook",
+          "path": "/home/user/.gemini/config/hooks.json",
+          "state": "missing"
+        },
+        {
+          "kind": "hook",
+          "state": "unsupported"
+        }
+      ]
     }
   ]
 }

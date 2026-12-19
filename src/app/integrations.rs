@@ -18,13 +18,15 @@ use serde::Deserialize;
 
 /// The agents Settings knows, in the order it lists them.
 ///
-/// OMP reads the same Agent Skills directory as Pi. Rex does not yet accept an `omp`
-/// harness name, so changes for OMP use Rex's Pi target to manage that shared file.
-pub const AGENTS: [(&str, &str); 5] = [
+/// Antigravity (`agy`, Rex 1.1.0-preview.1 or newer) and OMP read the same Agent Skills
+/// directory as Pi. Rex does not yet accept an `omp` harness name, so changes for OMP
+/// use Rex's Pi target to manage that shared file.
+pub const AGENTS: [(&str, &str); 6] = [
     ("claude", "Claude Code"),
     ("codex", "Codex"),
     ("opencode", "OpenCode"),
     ("pi", "Pi"),
+    ("agy", "Antigravity"),
     ("omp", "OMP"),
 ];
 
@@ -482,10 +484,36 @@ impl Workspace {
         else {
             return Vec::new();
         };
+        self.sharing_at(harness, path)
+    }
+
+    /// Other agents sharing `harness`'s skill at `path`. A legacy copy only this harness
+    /// uses changes nothing for the others.
+    fn sharing_at(&self, harness: &str, path: &str) -> Vec<&'static str> {
+        let AgentStatus::Ready(all) = &self.integrations.status else {
+            return Vec::new();
+        };
+        if all
+            .iter()
+            .find(|h| h.id == harness)
+            .and_then(|h| h.skill_path())
+            != Some(path)
+        {
+            return Vec::new();
+        }
         all.iter()
             .filter(|h| h.id != harness && h.skill_path() == Some(path))
             .filter_map(|h| AGENTS.iter().find(|(id, _)| *id == h.id).map(|a| a.1))
             .collect()
+    }
+
+    /// Other agents a skill step changes too, only when its path is the harness's own skill
+    /// directory, not a legacy copy only that harness removes.
+    fn sharing_step(&self, step: &Step, harness: &str) -> Vec<&'static str> {
+        let Some(path) = step.path.as_deref() else {
+            return Vec::new();
+        };
+        self.sharing_at(harness, path)
     }
 }
 
@@ -780,7 +808,7 @@ fn step_line(s: &Workspace, index: usize, step: &Step) -> El {
     let mut agents: Vec<&str> = step.harnesses.iter().map(|h| agent_name(h)).collect();
     if step.kind == "skill" {
         for h in &step.harnesses {
-            for other in s.sharing(h) {
+            for other in s.sharing_step(step, h) {
                 if !agents.contains(&other) {
                     agents.push(other);
                 }
@@ -935,7 +963,7 @@ impl Workspace {
     fn sharing_any(&self, step: &Step) -> Vec<&'static str> {
         step.harnesses
             .iter()
-            .flat_map(|h| self.sharing(h))
+            .flat_map(|h| self.sharing_step(step, h))
             .collect()
     }
 }

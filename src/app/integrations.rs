@@ -18,13 +18,15 @@ use serde::Deserialize;
 
 /// The agents Settings knows, in the order it lists them.
 ///
-/// OMP reads the same Agent Skills directory as Pi. Rex does not yet accept an `omp`
-/// harness name, so changes for OMP use Rex's Pi target to manage that shared file.
-pub const AGENTS: [(&str, &str); 5] = [
+/// Antigravity (`agy`, Rex 1.1.0-preview.1 or newer) and OMP read the same Agent Skills
+/// directory as Pi. Rex does not yet accept an `omp` harness name, so changes for OMP
+/// use Rex's Pi target to manage that shared file.
+pub const AGENTS: [(&str, &str); 6] = [
     ("claude", "Claude Code"),
     ("codex", "Codex"),
     ("opencode", "OpenCode"),
     ("pi", "Pi"),
+    ("agy", "Antigravity"),
     ("omp", "OMP"),
 ];
 

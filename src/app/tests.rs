@@ -3446,7 +3446,7 @@ fn integrations_list_agents_and_preview_changes_before_making_them() {
     // The skill these agents share is explained once for the group, not on each row.
     let shared = element_text(&rt, "agents-shared").join(" | ");
     assert!(
-        shared.starts_with("Codex, OpenCode, Pi and OMP share one skill"),
+        shared.starts_with("Codex, OpenCode, Pi, Antigravity and OMP share one skill"),
         "{shared}"
     );
     assert!(
@@ -3479,7 +3479,7 @@ fn integrations_list_agents_and_preview_changes_before_making_them() {
     // The shared skill names every agent it affects, not only the one asked for.
     assert!(
         element_text(&rt, "agent-step:0").join(" ")
-            == "Create skill /home/user/.agents/skills/rex · Codex, OpenCode, Pi, OMP",
+            == "Create skill /home/user/.agents/skills/rex · Codex, OpenCode, Pi, Antigravity, OMP",
         "{lines}"
     );
     assert!(
@@ -3494,6 +3494,127 @@ fn integrations_list_agents_and_preview_changes_before_making_them() {
         rt.state.panel.as_ref().map(|p| &p.kind),
         Some(PanelKind::Settings)
     ));
+    std::fs::remove_file(&rt.state.settings_path).ok();
+}
+
+#[test]
+fn antigravity_lists_as_antigravity_and_installs_with_agy() {
+    use super::integrations::AgentChange;
+    let home = omp_home("antigravity");
+    let mut rt = integrations_open(Ok(SKILL_STATUS.into()), omp_at(&home));
+    let row = element_text(&rt, "agent:agy").join(" | ");
+    assert_eq!(row, "Antigravity | Not installed | Install…");
+    click(&mut rt, "agent-setup:agy");
+    let change = AgentChange::Setup {
+        agents: vec!["agy".into()],
+        force: false,
+    };
+    let preview = rt.state.integrations.ran.last().unwrap().clone();
+    assert_eq!(preview, change.args(false, true));
+    assert!(preview.contains(&"--agent=agy".to_owned()), "{preview:?}");
+    rt.state.show_agent_preview(
+        change.clone(),
+        Ok(r#"{"steps": [
+                {"harnesses": ["agy"], "kind": "skill",
+                 "path": "/home/user/.agents/skills/rex", "change": "created"},
+                {"harnesses": ["agy"], "kind": "hook",
+                 "path": "/home/user/.gemini/config/hooks.json", "change": "created"},
+                {"harnesses": ["agy"], "kind": "hook", "change": "skipped",
+                 "reason": "Antigravity CLI has no UserPromptSubmit hook event"}]}"#
+            .into()),
+    );
+    let ws = rt.state;
+    assert_eq!(
+        ws.panel.as_ref().unwrap().title,
+        "Set up Rex for Antigravity?"
+    );
+    let mut rt = runtime_at(ws, (1280., 900.));
+    let lines = rt
+        .elements()
+        .into_iter()
+        .filter_map(|e| e.text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(
+        element_text(&rt, "agent-step:0").join(" "),
+        "Create skill /home/user/.agents/skills/rex · Antigravity, Codex, OpenCode, Pi, OMP"
+    );
+    assert_eq!(
+        element_text(&rt, "agent-step:1").join(" "),
+        "Create hook /home/user/.gemini/config/hooks.json · Antigravity"
+    );
+    assert!(!lines.contains("no UserPromptSubmit hook event"), "{lines}");
+    click(&mut rt, "agents-apply");
+    assert_eq!(
+        rt.state.integrations.ran.last().unwrap(),
+        &change.args(false, false)
+    );
+    std::fs::remove_dir_all(&home).ok();
+    std::fs::remove_file(&rt.state.settings_path).ok();
+}
+
+#[test]
+fn an_older_rex_without_agy_still_lists_the_other_agents() {
+    use super::integrations::{AgentStatus, setup_all};
+    let mut status: serde_json::Value = serde_json::from_str(SKILL_STATUS).unwrap();
+    status["harnesses"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|h| h["id"] != "agy");
+    let home = omp_home("older-rex");
+    let rt = integrations_open(Ok(status.to_string()), omp_at(&home));
+    assert!(element_text(&rt, "agent:agy").is_empty());
+    let texts = rt
+        .elements()
+        .into_iter()
+        .filter_map(|e| e.text)
+        .collect::<Vec<_>>();
+    assert!(
+        !texts.iter().any(|t| t.contains("Antigravity")),
+        "{texts:?}"
+    );
+    let AgentStatus::Ready(harnesses) = &rt.state.integrations.status else {
+        panic!("status not read");
+    };
+    let change = setup_all(harnesses).unwrap();
+    let args = change.args(false, true);
+    assert!(!args.iter().any(|a| a == "--agent=agy"), "{args:?}");
+    std::fs::remove_dir_all(&home).ok();
+    std::fs::remove_file(&rt.state.settings_path).ok();
+}
+
+#[test]
+#[ignore = "run individually with REX_TEST_SNAP_DIR"]
+fn integrations_settings_draw() {
+    use pane_verb_tests::{Camera, studio};
+    let _families = rune::text::with_families("Inter", "IBM Plex Mono");
+    let mut camera = Camera::new().expect("REX_TEST_SNAP_DIR");
+    let home = omp_home("draw");
+    let size = if std::env::var_os("REX_380_MINIMUM").is_some() {
+        (640., 480.)
+    } else {
+        (1024., 700.)
+    };
+    let suffix = if size.0 == 640. {
+        "minimum"
+    } else {
+        "standard"
+    };
+    let mut ws = workspace();
+    ws.integrations.omp = omp_at(&home);
+    ws.perform(Intent::Settings, &mut rune::Tx::default());
+    ws.open_section(super::panel::SettingsSection::Integrations);
+    ws.apply_agent_status(Ok(SKILL_STATUS.into()));
+    let mut rt = studio(ws, size, Env::new(true, 1.), true);
+    for _ in 0..90 {
+        rt.frame(1. / 60.);
+    }
+    assert_eq!(
+        element_text(&rt, "agent:agy").join(" | "),
+        "Antigravity | Not installed | Install…"
+    );
+    camera.snap(&mut rt, &format!("integrations-{suffix}"));
+    std::fs::remove_dir_all(&home).ok();
     std::fs::remove_file(&rt.state.settings_path).ok();
 }
 
@@ -3626,7 +3747,7 @@ fn removing_omp_previews_that_pi_loses_the_skill_too() {
         .join("\n");
     assert!(
         element_text(&rt, "agent-step:0").join(" ")
-            == "Remove skill /home/user/.agents/skills/rex · Codex, OpenCode, Pi, OMP",
+            == "Remove skill /home/user/.agents/skills/rex · Codex, OpenCode, Pi, Antigravity, OMP",
         "{lines}"
     );
     assert!(

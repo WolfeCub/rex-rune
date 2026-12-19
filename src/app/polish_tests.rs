@@ -368,7 +368,7 @@ fn integrations_rows_have_one_line_of_trailing_actions_and_one_shared_skill_note
     let right = |e: &rune::ElementInfo| e.rect[0] + e.rect[2];
 
     // Each chip shares a trailing group with the actions for this agent.
-    let agents = ["claude", "codex", "opencode", "pi", "omp"];
+    let agents = ["claude", "codex", "opencode", "pi", "agy", "omp"];
     let chips: Vec<&rune::ElementInfo> = agents
         .iter()
         .map(|id| keyed(&format!("agent-state:{id}")))
@@ -379,6 +379,7 @@ fn integrations_rows_have_one_line_of_trailing_actions_and_one_shared_skill_note
         [
             "Installed",
             "Conflict",
+            "Not installed",
             "Not installed",
             "Not installed",
             "Not installed"
@@ -443,7 +444,7 @@ fn integrations_rows_have_one_line_of_trailing_actions_and_one_shared_skill_note
             .copied()
             .collect::<Vec<_>>(),
         [
-            "Codex, OpenCode, Pi and OMP share one skill, so a change to one changes it for all of them:"
+            "Codex, OpenCode, Pi, Antigravity and OMP share one skill, so a change to one changes it for all of them:"
         ]
     );
     assert!(texts.contains(&"/home/user/.agents/skills/rex"));

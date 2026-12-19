@@ -706,11 +706,16 @@ longer exists. New sessions keep their existing default.
 ## Integrations, notifications and sounds
 
 Settings → Integrations installs, updates or removes Rex's skill and session hooks
-for Claude Code, Codex, OpenCode, Pi and OMP on this machine with the local `rex
-skill` command. OMP reads the shared `~/.agents/skills/rex` skill used by Codex,
-OpenCode and Pi; it does not have a Rex session hook. `rex skill` has no OMP agent
-yet, so until it does, OMP's row changes Pi's skill: installing or removing it for
-one does the same for the other. Each agent's row shows its state as a chip
+for Claude Code, Codex, OpenCode, Pi, Antigravity and OMP on this machine with the
+local `rex skill` command. Antigravity (`agy`) needs Rex 1.1.0-preview.1 or newer;
+an older `rex` does not list it in `rex skill status`, so its row is not shown and
+the other agents work as before. Antigravity writes its skill to the shared
+`~/.agents/skills/rex` directory used by Codex, OpenCode, Pi and OMP (OMP through
+Pi), and its session-start hook to `~/.gemini/config/hooks.json`; Rex reports its
+unsupported UserPromptSubmit hook as skipped, which the preview omits. OMP does not
+have a Rex session hook. `rex skill` has no OMP agent yet, so until it does, OMP's
+row changes Pi's skill: installing or removing it for one does the same for the
+other. Each agent's row shows its state as a chip
 (Installed, Update available, Not installed, Not found, Conflict or Unreadable)
 beside the actions that state allows, and a skill several agents share is noted
 once under the list. **Check again** refreshes the list. Every change is

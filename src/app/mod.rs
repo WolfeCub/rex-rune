@@ -4,6 +4,7 @@ mod actions;
 mod activity;
 mod activity_chip;
 mod activity_list;
+mod activity_sidebar;
 mod app_icon;
 mod appearance;
 mod bindings;
@@ -434,10 +435,8 @@ fn poll(s: &mut Workspace, clock: f64, tx: &mut Tx) -> bool {
     // Reveal the active tab after selection, resize, sidebar and window-button changes, and
     // again on the next frame once the strip has its new width.
     // A tab that moved within its session's order is revealed again where it now is.
-    let place = s.active_tab_place();
-    let tab = place.as_ref().map(|(id, _)| id.clone());
     let reveal = (
-        place,
+        s.active_tab_places(),
         s.area[2].round() as i32,
         s.sidebar.is_open(),
         s.bar_chips(),
@@ -445,7 +444,7 @@ fn poll(s: &mut Workspace, clock: f64, tx: &mut Tx) -> bool {
     );
     let again = std::mem::take(&mut s.reveal_tab_again);
     if reveal != s.last_tab || again {
-        if let Some(id) = &tab {
+        for (id, _) in reveal.0.iter().flatten() {
             tx.scroll_into_view(id.clone());
         }
         s.reveal_tab_again = reveal != s.last_tab;

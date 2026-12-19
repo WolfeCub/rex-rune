@@ -56,6 +56,10 @@ struct Fake {
     focus_undone: bool,
     /// Another client focuses this tab while a `session.move_block` is handled.
     switch_on_move: Option<String>,
+    /// Destroy the session right after `session.focus_block` succeeds, before the view read.
+    destroy_after_focus_block: bool,
+    /// Return this API error on the next `session.attach` / `session.view` read.
+    fail_view_read: Option<&'static str>,
 }
 
 fn tab(id: &str, blocks: &[&str]) -> Tab {
@@ -227,6 +231,9 @@ impl Fake {
                 (Ok(boot), vec![])
             }
             "session.attach_all" => (Ok(json!({"sessions": self.listed()})), vec![]),
+            "session.attach" | "session.view" if self.fail_view_read.is_some() => {
+                (Err(self.fail_view_read.take().unwrap()), vec![])
+            }
             "session.attach" | "session.view" if !exists => (Err("session_not_found"), vec![]),
             "session.attach" => (
                 Ok(json!({"client_id": "client:test", "view": self.view(&session)})),
@@ -317,7 +324,12 @@ impl Fake {
                 let s = self.session(&session).unwrap();
                 let window = s.tabs.iter().find(|t| t.blocks.iter().any(|b| b == block));
                 s.active = window.map(|t| t.id.clone());
-                (Ok(json!({})), vec![self.changed(&session)])
+                let events = vec![self.changed(&session)];
+                if self.destroy_after_focus_block {
+                    self.destroy_after_focus_block = false;
+                    self.sessions.retain(|s| s.id != session);
+                }
+                (Ok(json!({})), events)
             }
             // The moved block goes beside its anchor. Moving the active tab's focused pane
             // takes the active tab with it; any other pane leaves it.
@@ -2501,4 +2513,113 @@ async fn a_startup_block_shows_its_tab() {
     let m = host.model.lock().unwrap();
     assert_eq!(tab_of(&m, S).as_deref(), Some("t2"));
     assert_eq!(m.focused(), Some("block:b"));
+}
+
+#[tokio::test]
+async fn activity_focus_expires_in_the_worker_and_only_confirms_a_fresh_view() {
+    let server = Server::start(Fake::with(vec![(
+        S,
+        vec![tab("t1", &["block:a"]), tab("t2", &["block:b", "block:c"])],
+        "t1",
+    )]))
+    .await;
+    let host = server.spawn(false);
+    until(&host, |m| {
+        m.connected && tab_of(m, S).as_deref() == Some("t1")
+    })
+    .await;
+    let epoch = host.model.lock().unwrap().connection_epoch;
+    let before = revision(&server, S);
+    // The fake acknowledges a request for c but leaves b focused in the view.
+    for (id, block, sent, confirmed) in [
+        (1, "block:b", 0, false), // expired
+        (2, "block:b", 0, false), // reconnected
+        (3, "block:b", 0, false), // wrong window
+        (4, "block:c", 1, false), // stale focus
+        (5, "block:b", 2, true),
+    ] {
+        let now = Instant::now();
+        host.commands
+            .send(HostCommand::FocusActivityPane(PaneFocus {
+                id,
+                epoch: if id == 2 { epoch + 1 } else { epoch },
+                deadline: if id == 1 {
+                    now
+                } else {
+                    now + Duration::from_secs(5)
+                },
+                session: S.into(),
+                window: if id == 3 { "t1" } else { "t2" }.into(),
+                block: block.into(),
+            }))
+            .unwrap();
+        until(&host, |m| {
+            m.pane_focus_result
+                .is_some_and(|(request, _)| request == id)
+        })
+        .await;
+        let result = host.model.lock().unwrap().pane_focus_result;
+        assert_eq!(result, Some((id, confirmed)));
+        assert_eq!(server.with(|f| f.count("session.focus_block")), sent);
+    }
+    let model = host.model.lock().unwrap();
+    assert!(model.views[S].revision > before);
+    assert_eq!(tab_of(&model, S).as_deref(), Some("t2"));
+}
+
+#[tokio::test]
+async fn activity_focus_api_error_on_confirm_read_rejects_without_disconnecting() {
+    let server = Server::start(Fake::with(vec![
+        (
+            S,
+            vec![tab("t1", &["block:a"]), tab("t2", &["block:b", "block:c"])],
+            "t1",
+        ),
+        (R, vec![tab("r1", &["block:r1", "block:r2"])], "r1"),
+    ]))
+    .await;
+    let host = server.spawn(false);
+    until(&host, |m| {
+        m.connected && tab_of(m, S).as_deref() == Some("t1") && m.views.contains_key(R)
+    })
+    .await;
+    let epoch = host.model.lock().unwrap().connection_epoch;
+
+    // 1. Generic API error (`conflict`) on the confirming view read keeps the connection live.
+    server.with(|f| f.fail_view_read = Some("conflict"));
+    host.commands
+        .send(HostCommand::FocusActivityPane(PaneFocus {
+            id: 10,
+            epoch,
+            deadline: Instant::now() + Duration::from_secs(5),
+            session: S.into(),
+            window: "t2".into(),
+            block: "block:b".into(),
+        }))
+        .unwrap();
+    until(&host, |m| m.pane_focus_result == Some((10, false))).await;
+    {
+        let m = host.model.lock().unwrap();
+        assert!(m.connected);
+        assert_eq!(m.connection_epoch, epoch);
+    }
+
+    // 2. Session `R` destroyed between `session.focus_block` and the confirming read also
+    // rejects cleanly without disconnecting.
+    server.with(|f| f.destroy_after_focus_block = true);
+    host.commands
+        .send(HostCommand::FocusActivityPane(PaneFocus {
+            id: 11,
+            epoch,
+            deadline: Instant::now() + Duration::from_secs(5),
+            session: R.into(),
+            window: "r1".into(),
+            block: "block:r1".into(),
+        }))
+        .unwrap();
+    until(&host, |m| m.pane_focus_result == Some((11, false))).await;
+    let m = host.model.lock().unwrap();
+    assert!(m.connected);
+    assert_eq!(m.connection_epoch, epoch);
+    assert!(!m.views.contains_key(R));
 }

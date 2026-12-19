@@ -153,8 +153,11 @@ client, launcher and icons, never the `rex` server.
 - **Activity.** OSC 7501 reports program status; terminal BEL separately marks
   unseen bells. OSC 9;4 draws progress; program icons mark tabs and headers.
   Activity groups by priority or session with filters, ages, a chip and
-  unopened-session coverage. Sidebar and switcher rows show session activity
-  words. See [Activity](docs/configuration.md#activity).
+  unopened-session coverage; in **By state**, an eye toggle switches between
+  **All Tabs** and **Activity** (one row per reporting pane, click to focus
+  that split, **Show Idle Tabs** per view while hidden tabs stay searchable)
+  with an optional **Keep tabs in toolbar** setting. Sidebar and switcher rows
+  show session activity words. See [Activity](docs/configuration.md#activity).
 - **Notifications and sounds.** Desktop notifications on Linux/BSD and macOS,
   including program-sent OSC 9 and OSC 777. Optional default-off activity
   sounds, per-kind switches, tab mute, service check and test. Windows sharing

@@ -3549,8 +3549,53 @@ fn antigravity_lists_as_antigravity_and_installs_with_agy() {
         rt.state.integrations.ran.last().unwrap(),
         &change.args(false, false)
     );
-    std::fs::remove_dir_all(&home).ok();
-    std::fs::remove_file(&rt.state.settings_path).ok();
+}
+
+#[test]
+fn removing_antigravity_labels_legacy_copies_alone_and_says_no_shared_skill_changes() {
+    use super::integrations::AgentChange;
+    let home = omp_home("remove-antigravity");
+    let mut rt = integrations_open(Ok(SKILL_STATUS.into()), omp_at(&home));
+    let change = AgentChange::Remove {
+        agents: vec!["agy".into()],
+    };
+    rt.state.show_agent_preview(
+        change,
+        Ok(r#"{
+            "dry_run": true,
+            "action": "remove",
+            "scope": "user",
+            "steps": [
+                {"harnesses": ["agy"], "kind": "skill",
+                 "path": "/home/user/.agents/skills/rex", "change": "absent"},
+                {"harnesses": ["agy"], "kind": "skill",
+                 "path": "/home/user/.gemini/config/skills/rex", "change": "removed"},
+                {"harnesses": ["agy"], "kind": "skill",
+                 "path": "/home/user/.gemini/antigravity-cli/skills/rex", "change": "absent"},
+                {"harnesses": ["agy"], "kind": "hook",
+                 "path": "/home/user/.gemini/config/hooks.json", "change": "absent"},
+                {"harnesses": ["agy"], "kind": "hook", "change": "skipped",
+                 "reason": "Antigravity CLI has no UserPromptSubmit hook event"}]}"#
+            .into()),
+    );
+    let ws = rt.state;
+    assert_eq!(
+        ws.panel.as_ref().unwrap().title,
+        "Remove Rex from Antigravity?"
+    );
+    let rt = runtime_at(ws, (1280., 900.));
+    let lines = rt
+        .elements()
+        .into_iter()
+        .filter_map(|e| e.text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(
+        element_text(&rt, "agent-step:0").join(" "),
+        "Remove skill /home/user/.gemini/config/skills/rex · Antigravity"
+    );
+    assert!(element_text(&rt, "agent-step:1").is_empty());
+    assert!(!lines.contains("shared skill changes"), "{lines}");
 }
 
 #[test]
@@ -3564,6 +3609,19 @@ fn an_older_rex_without_agy_still_lists_the_other_agents() {
     let home = omp_home("older-rex");
     let rt = integrations_open(Ok(status.to_string()), omp_at(&home));
     assert!(element_text(&rt, "agent:agy").is_empty());
+    for (id, row) in [
+        ("claude", "Claude Code | Not installed | Install…"),
+        ("codex", "Codex | Not installed | Install…"),
+        ("opencode", "OpenCode | Not installed | Install…"),
+        ("pi", "Pi | Not installed | Install…"),
+        ("omp", "OMP | Not installed | Install…"),
+    ] {
+        assert_eq!(
+            element_text(&rt, &format!("agent:{id}")).join(" | "),
+            row,
+            "{id}"
+        );
+    }
     let texts = rt
         .elements()
         .into_iter()
@@ -3578,9 +3636,21 @@ fn an_older_rex_without_agy_still_lists_the_other_agents() {
     };
     let change = setup_all(harnesses).unwrap();
     let args = change.args(false, true);
-    assert!(!args.iter().any(|a| a == "--agent=agy"), "{args:?}");
-    std::fs::remove_dir_all(&home).ok();
-    std::fs::remove_file(&rt.state.settings_path).ok();
+    let named: Vec<_> = args
+        .iter()
+        .filter(|a| a.starts_with("--agent="))
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        named,
+        [
+            "--agent=claude",
+            "--agent=codex",
+            "--agent=opencode",
+            "--agent=pi"
+        ],
+        "{args:?}"
+    );
 }
 
 #[test]
@@ -3614,8 +3684,6 @@ fn integrations_settings_draw() {
         "Antigravity | Not installed | Install…"
     );
     camera.snap(&mut rt, &format!("integrations-{suffix}"));
-    std::fs::remove_dir_all(&home).ok();
-    std::fs::remove_file(&rt.state.settings_path).ok();
 }
 
 #[test]

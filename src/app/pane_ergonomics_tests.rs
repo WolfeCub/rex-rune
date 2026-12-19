@@ -430,6 +430,13 @@ fn compact_outline_overlays_foreign_background_without_changing_content() {
                     .all(|(i, _)| i < index),
                 "outline paints after terminal descendants"
             );
+            let divider = elements
+                .iter()
+                .rposition(|e| e.key.as_deref() == Some("divider-line"));
+            assert!(
+                divider.is_some_and(|i| i < index),
+                "outline paints after the divider line"
+            );
         }
         assert_eq!(rect(&rt, "grid:block:b"), grid_before);
         assert_eq!(content(&rt), before);

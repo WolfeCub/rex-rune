@@ -472,6 +472,7 @@ pub(super) fn outlines(s: &Workspace, window: &Window, flat: bool) -> bool {
 
 /// `card_bleed` fills the pane area. Compact density also draws flat, at its own bounds.
 /// `faded` is whether Fade inactive panes dims this pane, decided once for its slot.
+/// A flat card's ring is returned separately, for the caller to paint above the dividers.
 #[allow(clippy::too_many_arguments)]
 fn pane_card(
     s: &Workspace,
@@ -485,7 +486,7 @@ fn pane_card(
     card_bleed: bool,
     faded: bool,
     toasts: &mut Option<Toasts>,
-) -> (El, Option<[f32; 2]>) {
+) -> (El, Option<[f32; 2]>, Option<El>) {
     let floating = layers::layer_of(window, block).is_some_and(layers::floating);
     let translucent = s.background_opacity() < 1.0 && !floating;
     let flat = card_bleed || cx.id.is_some() && !floating;
@@ -1125,18 +1126,14 @@ fn pane_card(
     };
     // Flat terminal backgrounds cover the card's own paint. Draw the cue over
     // them without adding an inset or changing the grid when focus moves.
-    let c = if ring {
-        c.child(
-            el().key(format!("pane-outline:{block}"))
-                .absolute(0., 0.)
-                .size(rect[2], rect[3])
-                .border(1., rgb(palette().focus_border))
-                .inert()
-                .motion(chrome_motion()),
-        )
-    } else {
-        c
-    };
+    let ring = ring.then(|| {
+        el().key(format!("pane-outline:{block}"))
+            .absolute(rect[0], rect[1])
+            .size(rect[2], rect[3])
+            .border(1., rgb(palette().focus_border))
+            .inert()
+            .motion(chrome_motion())
+    });
     let c = if let Some(strip) = retry {
         let y = if matches!(placement, Placement::None | Placement::Title) {
             8.
@@ -1166,7 +1163,7 @@ fn pane_card(
         Some(frame) => frame.child(c),
         None => c,
     };
-    (card, controls)
+    (card, controls, ring)
 }
 
 fn empty_in(s: &Workspace, cx: SlotCtx<'_>) -> El {
@@ -2090,7 +2087,7 @@ fn slot_area(
                     .motion(STILL),
             );
         }
-        let (card, span) = pane_card(
+        let (card, span, ring) = pane_card(
             s,
             cx,
             current,
@@ -2127,7 +2124,7 @@ fn slot_area(
         } else {
             card
         };
-        if cx.focused
+        let card = if cx.focused
             && matches!(&s.rearrange.cue, Some(drag::Cue::Swap(block)) if block == &placement.block)
         {
             let radius = if card_bleed
@@ -2150,7 +2147,8 @@ fn slot_area(
             )
         } else {
             card
-        }
+        };
+        (card, ring)
     };
 
     let emit_divider = |divider: &layout::Divider, controls: &[(String, [f32; 3])]| {
@@ -2305,14 +2303,15 @@ fn slot_area(
     let mut controls = Vec::new();
     if layout::full_window_zoom(current).is_some() {
         for placement in &panes {
-            area = add(
-                area,
-                emit_card(placement, &mut controls),
-                layers::floating(&current.layers[placement.layer_index]),
-            );
+            let floating = layers::floating(&current.layers[placement.layer_index]);
+            let (card, ring) = emit_card(placement, &mut controls);
+            for e in std::iter::once(card).chain(ring) {
+                area = add(area, e, floating);
+            }
         }
     } else {
         // Emit layer by layer back to front: that layer's cards, then its own split dividers,
+        // then its cards' rings, so no divider line covers one,
         // then (for floating layers on API >= 13 drawn at their bounds) its outer resize grips.
         // A tiled divider behind a floating card never steals pointer input through the card.
         for (layer_index, layer) in current.layers.iter().enumerate() {
@@ -2320,12 +2319,11 @@ fn slot_area(
                 continue;
             }
             controls.clear();
+            let mut rings = Vec::new();
             for placement in panes.iter().filter(|p| p.layer_index == layer_index) {
-                area = add(
-                    area,
-                    emit_card(placement, &mut controls),
-                    layers::floating(&current.layers[placement.layer_index]),
-                );
+                let (card, ring) = emit_card(placement, &mut controls);
+                area = add(area, card, layers::floating(layer));
+                rings.extend(ring);
             }
             for divider in dividers.iter().filter(|d| d.layer_index == layer_index) {
                 area = add(
@@ -2333,6 +2331,9 @@ fn slot_area(
                     emit_divider(divider, &controls),
                     layers::floating(layer),
                 );
+            }
+            for ring in rings {
+                area = add(area, ring, layers::floating(layer));
             }
             if cx.focused && !bleed && layers::floating(layer) {
                 for grip in floating_drag::grips(s, layer) {

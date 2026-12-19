@@ -77,7 +77,7 @@ impl Workspace {
     /// answers later and goes only to the pane that asked, if it is still focused by then.
     pub fn paste_clipboard(&mut self, tx: &mut Tx) {
         if !self.input_waits_for_pane()
-            && let Some(block) = self.focused_block()
+            && let Some(block) = self.input_block()
         {
             self.paste_into(&block, true, tx);
         }
@@ -155,7 +155,7 @@ impl Workspace {
         let still = self.hosts[self.active].id == asked.0
             && &self.model().selected == session
             && if while_focused {
-                self.focused_block()
+                self.input_block()
                     .map(|block| self.term_key(&block))
                     .as_ref()
                     == Some(asked)

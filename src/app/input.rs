@@ -564,7 +564,7 @@ fn forward_lock_key(s: &mut Workspace, ev: &KeyEvent, tx: &Tx) -> bool {
         ..Input::from_tx(ev, tx)
     }
     .identity();
-    let Some(target) = s.focused_block().map(|block| s.term_key(&block)) else {
+    let Some(target) = s.input_block().map(|block| s.term_key(&block)) else {
         return false;
     };
     if repeat
@@ -707,8 +707,29 @@ fn forward(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx, prefix: Vec<String>) -
         ..Input::from_tx(ev, tx)
     }
     .identity();
-    if s.input_waits_for_pane() {
+    let action = if repeat {
+        Action::Repeat
+    } else {
+        Action::Press
+    };
+    let bare_modifier = matches!(
+        code,
+        Some(
+            Code::ShiftLeft
+                | Code::ShiftRight
+                | Code::ControlLeft
+                | Code::ControlRight
+                | Code::AltLeft
+                | Code::AltRight
+                | Code::SuperLeft
+                | Code::SuperRight
+        )
+    );
+    if s.navigation.awaiting_pane() {
         s.bindings.consumed.insert(identity, true);
+        if !bare_modifier && keys::payload(ev, code, base, action).is_some() {
+            s.input_waits_for_pane();
+        }
         return true;
     }
     let Some(pane) = s.focused_key() else {
@@ -727,11 +748,6 @@ fn forward(s: &mut Workspace, ev: &KeyEvent, tx: &mut Tx, prefix: Vec<String>) -
         // Both unbound keys and explicit forward bindings return focus to the terminal.
         tx.blur();
     }
-    let action = if repeat {
-        Action::Repeat
-    } else {
-        Action::Press
-    };
     let composes = s.option_choice
         && tx.focused() == Some(TERMINAL_FOCUS)
         && code.is_some()
@@ -863,10 +879,21 @@ pub fn on_ime(s: &mut Workspace, ime: &Ime, _: &mut Tx) -> bool {
         }
         return true;
     }
-    if matches!(ime, Ime::Commit(_)) && s.input_waits_for_pane() {
+    if s.navigation.awaiting_pane() {
+        match ime {
+            Ime::Disabled => {
+                if let Some(term) = s.active_terminal_mut() {
+                    term.preedit.clear();
+                }
+            }
+            Ime::Commit(text) if !text.is_empty() => {
+                s.input_waits_for_pane();
+            }
+            _ => {}
+        }
         return true;
     }
-    let Some(term) = s.active_terminal_mut() else {
+    let Some(term) = s.input_terminal_mut() else {
         return false;
     };
     if matches!(ime, Ime::Preedit(..) | Ime::Commit(_) | Ime::Disabled) {

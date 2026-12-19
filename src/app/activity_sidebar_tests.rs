@@ -562,11 +562,12 @@ fn split_wait_survives_timeout_and_superseding_navigation_until_worker_finishes(
             ws.hosts[0].model.navigation_result = Some((id, outcome != "failed"));
             ws.observe_navigation();
             if outcome != "failed" {
-                assert!(ws.focused_block().is_none());
+                assert!(ws.input_block().is_none());
+                assert_eq!(ws.focused_block().as_deref(), Some("front"));
                 // A program ending cannot acknowledge the focus request.
                 ws.hosts[0].model.activity.remove("split");
                 ws.observe_navigation();
-                assert!(ws.focused_block().is_none());
+                assert!(ws.input_block().is_none());
             }
             match outcome {
                 "timeout" => {
@@ -580,7 +581,7 @@ fn split_wait_survives_timeout_and_superseding_navigation_until_worker_finishes(
                 _ => {}
             }
             if matches!(outcome, "timeout" | "superseded") {
-                assert!(ws.focused_block().is_none());
+                assert!(ws.input_block().is_none());
                 let focus = ws.navigation.pane_focus.as_ref().unwrap();
                 ws.hosts[0].model.pane_focus_result = Some((focus.id, false));
                 if let Some(visit) = &ws.navigation.pending {
@@ -588,6 +589,7 @@ fn split_wait_survives_timeout_and_superseding_navigation_until_worker_finishes(
                 }
                 ws.observe_navigation();
             }
+            assert_eq!(ws.input_block().as_deref(), Some("front"));
             assert_eq!(ws.focused_block().as_deref(), Some("front"));
         });
         assert_eq!(
@@ -622,7 +624,8 @@ fn workspace_slot_split_click_focuses_existing_or_cross_session_slot() {
     click(&mut rt, &k);
     settle(&mut rt);
     assert_eq!(rt.state.slots.focused, rex_rune::slots::SlotId(0));
-    assert!(rt.state.focused_block().is_none());
+    assert!(rt.state.input_block().is_none());
+    assert_eq!(rt.state.focused_block().as_deref(), Some("front"));
     assert!(
         !rx.try_iter()
             .any(|c| matches!(c, HostCommand::Navigate { .. }))
@@ -636,6 +639,7 @@ fn workspace_slot_split_click_focuses_existing_or_cross_session_slot() {
     settle(&mut rt);
     assert!(has(&rt, &other));
     assert!(!has(&rt, &format!("{k}:word")));
+    assert_eq!(rt.state.input_block().as_deref(), Some("split"));
     assert_eq!(rt.state.focused_block().as_deref(), Some("split"));
 }
 
@@ -901,6 +905,214 @@ fn second_reporter_on_already_seen_pane_marks_done_again_without_read_back_noise
     });
     settle(&mut rt);
     assert!(!has(&rt, &word), "read-back must not re-latch unread Done");
+}
+
+#[test]
+fn split_wait_keeps_merged_title_row_and_local_echo_while_gating_primary_paste_and_bare_mods() {
+    use rex_rune::connection::Command;
+    use rex_rune::settings::terminal::LocalEcho;
+    use rune::{PhysicalInput, PhysicalKeyCode};
+
+    let (mut ws, _rx) = sample();
+    ws.unified_title = true;
+    ws.settings.terminal.primary_selection = true;
+    crate::app::select_copy::memory::set("primary-secret".into());
+    let (send, received) = flume::unbounded();
+    let _front = framed_terminal(&mut ws, "front", &send, b"$ echo ok\r\n$ ");
+    let mut rt = polled_runtime_at(ws, (1024., 700.));
+    rt.set_chrome_insets(super::title_row_tests::lights(76.));
+    for _ in 0..4 {
+        rt.frame(1. / 60.);
+    }
+    received.try_iter().count();
+
+    assert!(has(&rt, "title-name") && has(&rt, "pane-actions:front"));
+
+    // 1. Clicking an Activity row on another tab keeps the unified title row merged while
+    // `awaiting_pane()` holds, without un-merging and re-merging `title-name` / `pane-actions`.
+    let blocked = key(&rt.state, "blocked");
+    click(&mut rt, &blocked);
+    for _ in 0..4 {
+        rt.frame(1. / 60.);
+    }
+    assert!(rt.state.navigation.awaiting_pane());
+    assert_eq!(rt.state.focused_block().as_deref(), Some("front"));
+    assert!(rt.state.input_block().is_none());
+    assert!(has(&rt, "title-name") && has(&rt, "pane-actions:front"));
+
+    // Bare modifier press produces no "Waiting for pane focus" notice.
+    rt.state.notices.clear();
+    rt.physical_key_input(
+        PhysicalInput::Key {
+            key: PhysicalKeyCode::ShiftLeft,
+            mods: Mods {
+                shift: true,
+                ..Mods::default()
+            },
+            pressed: true,
+            repeat: false,
+            text: None,
+            consumed_mods: Mods::default(),
+        },
+        KeyEvent {
+            key: Key::Text(String::new()),
+            mods: Mods {
+                shift: true,
+                ..Mods::default()
+            },
+        },
+        None,
+    );
+    rt.frame(1. / 60.);
+    assert!(rt.state.notices.is_empty());
+
+    // Real character key and PRIMARY paste are both blocked and announce the wait.
+    press(&mut rt, Key::Text("z".into()));
+    assert!(
+        rt.state
+            .notices
+            .iter()
+            .any(|n| n.text.contains("Waiting for pane focus"))
+    );
+    rt.state.notices.clear();
+    rt.update(|s, _| s.paste_primary("front"));
+    if crate::app::platform::selection::AVAILABLE {
+        assert!(
+            rt.state
+                .notices
+                .iter()
+                .any(|n| n.text.contains("Waiting for pane focus"))
+        );
+    }
+    let leaked: Vec<_> = received
+        .try_iter()
+        .filter_map(|c| match c {
+            HostCommand::Terminal {
+                block,
+                command: Command::Key(_) | Command::Paste(_),
+                ..
+            } => Some(block),
+            _ => None,
+        })
+        .collect();
+    assert!(leaked.is_empty(), "leaked input: {leaked:?}");
+
+    // 2. While `pane_focus` is pending on a split tab, `app::poll` keeps `local_echo` on
+    // `focused_block()` instead of wiping it while `input_block()` is None.
+    let (mut split_ws, _split_rx) = with_split(0);
+    let mut terminal = framed_terminal(&mut split_ws, "front", &send, b"$         \r\x1b[2C");
+    split_ws.set_local_echo(LocalEcho::Always);
+    {
+        let mut renderer = rex_rune::terminal::Renderer::new().unwrap();
+        let t = split_ws.active_terminal_mut().unwrap();
+        t.echo_test_latency = Some(90);
+        t.echo_test_clock = Some(Instant::now());
+        let mut push_frame = |t: &mut crate::app::term::Term, out: &[u8]| {
+            terminal.vt_write(out);
+            let mut f = renderer.frame(&terminal).unwrap();
+            f.viewport_active = true;
+            f.output_position = t.frame.as_ref().map_or(1, |prev| prev.output_position + 1);
+            t.connection.model.lock().unwrap().frame = Some(std::sync::Arc::new(f));
+            t.refresh();
+        };
+        push_frame(t, b"");
+        assert!(t.try_send(Command::Key(
+            serde_json::json!({"key": "key_a", "text": "a", "action": "press"})
+        )));
+        push_frame(t, b"a");
+        assert!(t.try_send(Command::Key(
+            serde_json::json!({"key": "key_b", "text": "b", "action": "press"})
+        )));
+    }
+    let mut split_rt = polled_runtime_at(split_ws, (1024., 700.));
+    for _ in 0..4 {
+        split_rt.frame(1. / 60.);
+    }
+    assert!(has(&split_rt, "gfront/local-echo"));
+    split_rt.update(|s, _| {
+        let split_target = s
+            .activity_processes()
+            .into_iter()
+            .find(|p| p.target.block == "split")
+            .unwrap()
+            .target;
+        s.focus_activity_pane(split_target);
+    });
+    for _ in 0..4 {
+        split_rt.frame(1. / 60.);
+    }
+    assert!(split_rt.state.navigation.awaiting_pane());
+    assert!(split_rt.state.input_block().is_none());
+    assert_eq!(split_rt.state.focused_block().as_deref(), Some("front"));
+    assert!(has(&split_rt, "gfront/local-echo"));
+}
+
+#[test]
+fn navigating_elsewhere_before_focus_confirms_does_not_warn() {
+    let (mut rt, _rx, id) = select_split();
+    rt.update(|ws, tx| {
+        ws.hosts[0].model.navigation_result = Some((id, true));
+        ws.observe_navigation();
+        let focus_id = ws.navigation.pane_focus.as_ref().unwrap().id;
+
+        // Person navigates away to `idle` before `pane_focus` finishes.
+        ws.select_window(0, "s".into(), "idle".into(), tx);
+        let next_nav = ws.navigation.pending.as_ref().unwrap().id;
+        ws.hosts[0]
+            .model
+            .views
+            .get_mut("s")
+            .unwrap()
+            .active_window_id = Some("idle".into());
+        ws.hosts[0].model.navigation_result = Some((next_nav, true));
+        ws.observe_navigation();
+        ws.notices.clear();
+
+        // Worker confirms the earlier split focus: no bogus warning since focus moved on.
+        ws.hosts[0].model.pane_focus_result = Some((focus_id, true));
+        ws.observe_navigation();
+        assert!(ws.navigation.pane_focus.is_none());
+        assert!(
+            !ws.notices
+                .iter()
+                .any(|n| n.text.contains("Could not confirm pane focus")),
+            "{:?}",
+            ws.notices.iter().map(|n| &n.text).collect::<Vec<_>>()
+        );
+    });
+}
+
+#[test]
+fn by_state_filter_button_keeps_host_filter_summary_in_both_views() {
+    use rex_rune::settings::HostFilter;
+    let (mut ws, _rx) = fixture();
+    ws.set_tab_position(TabPosition::ByState);
+    let ep0 = ws.settings.hosts[0].endpoint.clone();
+    let mut rt = runtime_at(ws, (1024., 700.));
+
+    for (activity, prefix) in [(false, "Filter tabs"), (true, "Filter activity")] {
+        for (filter, expected) in [
+            (HostFilter::All, prefix.to_owned()),
+            (HostFilter::Online, format!("{prefix} · Online Hosts")),
+            (
+                HostFilter::Selected([ep0.clone()].into()),
+                format!("{prefix} · 1 selected"),
+            ),
+        ] {
+            rt.update(|s, _| {
+                s.settings.interface.sidebar_activity = activity;
+                s.settings.sidebar_host_filter = filter;
+            });
+            settle(&mut rt);
+            let button = rt
+                .elements()
+                .into_iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some("sidebar-host-filter"))
+                .unwrap();
+            assert_eq!(button.label.as_deref(), Some(expected.as_str()));
+            assert_eq!(button.help.as_deref(), Some(expected.as_str()));
+        }
+    }
 }
 
 #[test]

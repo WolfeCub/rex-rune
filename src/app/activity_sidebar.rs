@@ -427,7 +427,7 @@ impl Workspace {
             let Some((_, ok)) = model.pane_focus_result.filter(|(id, _)| *id == focus.id) else {
                 return;
             };
-            if !ok || !matches!(self.activity_focus(&focus.target), Some((_, true))) {
+            if !ok || matches!(self.activity_focus(&focus.target), Some((_, false))) {
                 self.inform("Could not confirm pane focus. Check the selected pane before typing.");
             }
         }

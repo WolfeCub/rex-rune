@@ -886,7 +886,12 @@ fn activity_eye(s: &Workspace) -> El {
 fn host_filter_button(s: &Workspace) -> El {
     let active = s.sidebar_filter_active();
     let label = if s.by_state() {
-        s.sidebar_filter_title().to_owned()
+        let title = s.sidebar_filter_title();
+        match &s.settings.sidebar_host_filter {
+            HostFilter::All => title.to_owned(),
+            HostFilter::Online => format!("{title} · Online Hosts"),
+            HostFilter::Selected(set) => format!("{title} · {} selected", set.len()),
+        }
     } else {
         host_filter_label(s)
     };

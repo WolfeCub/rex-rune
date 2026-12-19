@@ -306,11 +306,13 @@ impl Spec {
         match self.handler {
             MuteTab => args.get("window_id").is_none(),
             Compatibility => self.name.starts_with("pane."),
-            PinTab | SendKey | CloseTab | CloseOtherTabs | CloseSession | ClosePane
-            | CloseLayer | StopServer | RenameTab | RenameSession | MoveTab | MoveTabPrevious
-            | MoveTabNext | NewTab | Split | ZoomPane | FocusPane | FocusNextPane
-            | FocusPreviousPane | FloatPane | NewFloatingPane | MinimizeLayer | RestoreLayer
-            | RaiseLayer | ReturnToTiles => true,
+            Close | Paste | CopyMode | InsertPath | GoToDirectory | Download | PaneActions
+            | SelectAll | CopyPaneId | ClearTerminal | ResetTerminal | Reconnect | PinTab
+            | SendKey | CloseTab | CloseOtherTabs | CloseSession | ClosePane | CloseLayer
+            | StopServer | RenameTab | RenameSession | MoveTab | MoveTabPrevious | MoveTabNext
+            | NewTab | Split | ZoomPane | FocusPane | FocusNextPane | FocusPreviousPane
+            | FloatPane | NewFloatingPane | MinimizeLayer | RestoreLayer | RaiseLayer
+            | ReturnToTiles => true,
             _ => false,
         }
     }
@@ -1015,7 +1017,7 @@ pub fn run(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) -> bool {
         Handler::ZoomPane => s.perform(Intent::Zoom, tx),
         Handler::FocusPane => s.focus_direction(args, tx),
         Handler::PaneActions => {
-            if let Some(block) = s.focused_block() {
+            if let Some(block) = s.input_block() {
                 s.pane_menu(block, None);
             }
         }
@@ -1053,7 +1055,7 @@ pub fn run(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) -> bool {
         }
         Handler::Paste => s.paste_clipboard(tx),
         Handler::Reconnect => {
-            if let Some(term) = s.active_terminal_mut() {
+            if let Some(term) = s.input_terminal_mut() {
                 term.send(Command::Reconnect);
             }
         }
@@ -1087,12 +1089,12 @@ pub fn run(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) -> bool {
         }
         Handler::RenameSession => s.perform(Intent::RenameSession, tx),
         Handler::ClosePane => {
-            if let Some(target) = s.focused_block().and_then(|b| s.target(&b)) {
+            if let Some(target) = s.input_block().and_then(|b| s.target(&b)) {
                 s.perform(Intent::Pane(target, super::panel::PaneAction::Close), tx);
             }
         }
         Handler::InsertPath => {
-            if let Some(target) = s.focused_block().and_then(|b| s.target(&b)) {
+            if let Some(target) = s.input_block().and_then(|b| s.target(&b)) {
                 s.perform(
                     Intent::Pane(target, super::panel::PaneAction::InsertPath),
                     tx,
@@ -1100,7 +1102,7 @@ pub fn run(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) -> bool {
             }
         }
         Handler::GoToDirectory => {
-            if let Some(target) = s.focused_block().and_then(|b| s.target(&b)) {
+            if let Some(target) = s.input_block().and_then(|b| s.target(&b)) {
                 s.perform(
                     Intent::Pane(target, super::panel::PaneAction::GoToDirectory),
                     tx,
@@ -1108,7 +1110,7 @@ pub fn run(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) -> bool {
             }
         }
         Handler::Download => {
-            if let Some(target) = s.focused_block().and_then(|b| s.target(&b)) {
+            if let Some(target) = s.input_block().and_then(|b| s.target(&b)) {
                 s.perform(Intent::Pane(target, super::panel::PaneAction::Download), tx);
             }
         }
@@ -1123,7 +1125,7 @@ pub fn run(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) -> bool {
                 Handler::ClearTerminal => PaneAction::Clear,
                 _ => PaneAction::Reset,
             };
-            if let Some(target) = s.focused_block().and_then(|b| s.target(&b)) {
+            if let Some(target) = s.input_block().and_then(|b| s.target(&b)) {
                 s.perform(Intent::Pane(target, verb), tx);
             }
         }
@@ -1173,7 +1175,7 @@ pub fn run(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) -> bool {
         Handler::ReportIssue => s.open_link(super::commands::issue_url()),
         Handler::SendKey => {
             if let Some(payloads) = args["key"].as_str().and_then(super::keys::synthesize)
-                && let Some(term) = s.active_terminal_mut()
+                && let Some(term) = s.input_terminal_mut()
             {
                 let live = term.status().live;
                 let mut typed = false;

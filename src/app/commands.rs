@@ -463,7 +463,7 @@ impl Workspace {
         }
         request.session_id = self.model().selected.clone();
         if request.session_id.is_some() {
-            request.block_id = self.focused_block();
+            request.block_id = self.input_block();
         }
         self.send(
             self.active,

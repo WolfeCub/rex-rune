@@ -449,7 +449,9 @@ time, for expanded hosts while the sidebar shows tabs; it never attaches them or
 opens their terminals, and a failed read is retried after 1, 5 and then every 30
 seconds. **Top** keeps tabs in the toolbar.
 
-**Tab position → By state** opens the sidebar in **All Tabs** (`interface.sidebar_activity: false`) and groups tabs across connected
+**Tab position → By state** opens the sidebar in **All Tabs** by default
+(`interface.sidebar_activity: false`) and remembers your last eye choice across
+launches (`interface.sidebar_activity`). It groups tabs across connected
 machines. Each tab appears once, even with several panes. Look under **Needs you**
 for questions, errors or a bell you missed. **Idle**, **Running**, **Paused** and
 **Done** follow. The newest known state comes first in each group. Running shows
@@ -457,7 +459,7 @@ three rows plus the current tab if it falls outside those three. **Show all** la
 for this window. A brief gap between jobs keeps a tab in Running for two seconds.
 Muting a tab or switching off Activity in tabs puts it in Idle without its report.
 
-Click the eye button beside **+** (`Show Activity` / `Show All Tabs`, or `client.sidebar.activity.toggle` / **Show activity in sidebar** in Commands) to switch **By state** between **All Tabs** and **Activity** (`interface.sidebar_activity`, omitted when `false`). **Activity** reuses cached tab and status data with no extra polling, showing one row per reporting pane grouped by **Priority** (`Needs you`, `Error`, `Done`, `Working`, `Idle`; default) or **Session** (`interface.activity_grouping`, omitted when `priority`). Both **All Tabs** and **Activity** end their filter menu with **Show Idle Tabs** (`interface.hide_idle_tabs` and `interface.hide_idle_activity`, each remembered independently and omitted when `false`). Press Space in the filter menu to toggle **Show Idle Tabs** without closing the menu. Clicking an **Activity** row selects its tab and focuses that exact split, pausing keyboard input and keyboard paste until the server confirms focus on the split.
+Click the eye button beside **+** (`Show Activity` / `Show All Tabs`, or `client.sidebar.activity.toggle` / **Show activity in sidebar** in Commands) to switch **By state** between **All Tabs** and **Activity** (`interface.sidebar_activity`, omitted when `false`). **Activity** reuses cached tab and status data with no extra polling, showing one row per reporting pane grouped by **Priority** (`Needs you`, `Error`, `Done`, `Working`, `Idle`; default) or **Session** (`interface.activity_grouping`, omitted when `priority`). Both **All Tabs** and **Activity** end their filter menu with **Show Idle Tabs** (`interface.hide_idle_tabs` and `interface.hide_idle_activity`, each remembered independently and omitted when `false`). Press Space in the filter menu to toggle **Show Idle Tabs** without closing the menu. Clicking an **Activity** row selects its tab and, when the target split is not already focused, sends one `session.focus_block` request followed by one confirming view read (`session.attach` when already attached, or read-only `session.view`), pausing keyboard input and paste until the server confirms focus on the split.
 
 The host filter applies to the list and to **Machines** below it. The current
 machine always stays visible. **Find a terminal** searches all connected machines

@@ -6004,10 +6004,20 @@ async fn handle_command(
                 return Err(error);
             }
             // A successful write needs an authoritative view, even for an unattached slot.
-            // If that read fails, reconnect before admitting input on an uncertain layout.
-            refresh_destination(control, shared, workers, state, sweep, &focus.session)
-                .await
-                .map_err(|error| anyhow::anyhow!("Could not confirm pane focus: {error:#}"))?;
+            // Reconnect on transport errors before admitting input on an uncertain layout;
+            // an API error (such as a destroyed session) rejects only this focus request.
+            if let Err(error) =
+                refresh_destination(control, shared, workers, state, sweep, &focus.session).await
+            {
+                if matches!(
+                    error.downcast_ref::<rexrs::Error>(),
+                    Some(rexrs::Error::Api(_))
+                ) {
+                    shared.update(|m| m.pane_focus_result = Some((focus.id, false)));
+                    return Ok(CommandEffect::Full);
+                }
+                return Err(error);
+            }
             shared.update(|m| {
                 let confirmed = focus
                     .window(m)

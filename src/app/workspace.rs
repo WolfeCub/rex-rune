@@ -2237,12 +2237,21 @@ impl Workspace {
     }
 
     pub fn focused_block(&self) -> Option<String> {
-        // Keyboard, IME and keyboard paste must never address the old split
-        // between a sidebar click and the server's acknowledgement of focus.
-        if self.navigation.awaiting_pane() {
-            return None;
-        }
         self.model().focused().map(str::to_owned)
+    }
+
+    /// The focused pane when keyboard input, paste and implicit-pane actions may address it:
+    /// `None` between an Activity split click and the server's confirmation of focus, while
+    /// display surfaces (`focused_block`) keep the current layout stable.
+    pub(super) fn input_block(&self) -> Option<String> {
+        (!self.navigation.awaiting_pane())
+            .then(|| self.focused_block())
+            .flatten()
+    }
+
+    pub(super) fn input_terminal_mut(&mut self) -> Option<&mut Term> {
+        let key = self.term_key(&self.input_block()?);
+        self.terminals.get_mut(&key)
     }
 
     pub fn focused_key(&self) -> Option<(HostId, String)> {
@@ -2914,7 +2923,7 @@ impl Workspace {
             Intent::NewWindow => {
                 self.exit_copy_mode();
                 if let Some(session) = self.model().selected.clone() {
-                    let from = self.focused_block();
+                    let from = self.input_block();
                     let layout = self.new_terminal(self.active);
                     let payload =
                         json!({"window_label":DEFAULT_TAB_LABEL,"layout":layout,"focus":true});
@@ -2928,9 +2937,12 @@ impl Workspace {
                 }
             }
             Intent::Split(direction) => {
+                if self.input_waits_for_pane() {
+                    return;
+                }
                 self.exit_copy_mode();
                 if let (Some(session), Some(block)) =
-                    (self.model().selected.clone(), self.focused_block())
+                    (self.model().selected.clone(), self.input_block())
                 {
                     let layout = self.new_terminal(self.active);
                     let payload = self.split_payload(self.active, &block, direction, layout);
@@ -2973,7 +2985,9 @@ impl Workspace {
             },
             Intent::Window(target, action) => self.tab_action(target, action, tx),
             Intent::Zoom => {
-                if let Some(block) = self.focused_block() {
+                if !self.input_waits_for_pane()
+                    && let Some(block) = self.input_block()
+                {
                     self.request("session.zoom_block", json!({"block_id":block}));
                 }
             }
@@ -3237,7 +3251,7 @@ impl Workspace {
         let id = window.window_id.clone();
         // Only bypass confirmation when the focused block belongs to this tab.
         if panes > 1
-            && let Some(target) = self.focused_block().and_then(|b| self.target(&b))
+            && let Some(target) = self.input_block().and_then(|b| self.target(&b))
             && (!self.close_may_skip()
                 || rex_rune::layers::layer_of(window, &target.block).is_some())
         {

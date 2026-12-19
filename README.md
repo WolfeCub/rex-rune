@@ -182,8 +182,9 @@ client, launcher and icons, never the `rex` server.
   Updates and About, with Settings search and history. Copy version or debug
   info omits host names, addresses, sessions, ids and credentials.
 - **Integrations and updates.** Rex's skill and hooks for Claude Code, Codex,
-  OpenCode, Pi and OMP; signed update checks, channel guidance and **Update now**
-  for eligible install.sh and pacman installs.
+  OpenCode, Pi, Antigravity (Rex 1.1.0-preview.1 or newer) and OMP; signed update
+  checks, channel guidance and **Update now** for eligible install.sh and pacman
+  installs.
 
 Rex Rune does not yet do everything the official Rex clients do. Parity with
 them is the aim, and [the parity ledger](docs/parity-rules.md) lists what is

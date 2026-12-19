@@ -3448,7 +3448,7 @@ fn integrations_list_agents_and_preview_changes_before_making_them() {
     // The skill these agents share is explained once for the group, not on each row.
     let shared = element_text(&rt, "agents-shared").join(" | ");
     assert!(
-        shared.starts_with("Codex, OpenCode, Pi and OMP share one skill"),
+        shared.starts_with("Codex, OpenCode, Pi, Antigravity and OMP share one skill"),
         "{shared}"
     );
     assert!(
@@ -3481,7 +3481,7 @@ fn integrations_list_agents_and_preview_changes_before_making_them() {
     // The shared skill names every agent it affects, not only the one asked for.
     assert!(
         element_text(&rt, "agent-step:0").join(" ")
-            == "Create skill /home/user/.agents/skills/rex · Codex, OpenCode, Pi, OMP",
+            == "Create skill /home/user/.agents/skills/rex · Codex, OpenCode, Pi, Antigravity, OMP",
         "{lines}"
     );
     assert!(
@@ -3497,6 +3497,195 @@ fn integrations_list_agents_and_preview_changes_before_making_them() {
         Some(PanelKind::Settings)
     ));
     std::fs::remove_file(&rt.state.settings_path).ok();
+}
+
+#[test]
+fn antigravity_lists_as_antigravity_and_installs_with_agy() {
+    use super::integrations::AgentChange;
+    let home = omp_home("antigravity");
+    let mut rt = integrations_open(Ok(SKILL_STATUS.into()), omp_at(&home));
+    let row = element_text(&rt, "agent:agy").join(" | ");
+    assert_eq!(row, "Antigravity | Not installed | Install…");
+    click(&mut rt, "agent-setup:agy");
+    let change = AgentChange::Setup {
+        agents: vec!["agy".into()],
+        force: false,
+    };
+    let preview = rt.state.integrations.ran.last().unwrap().clone();
+    assert_eq!(preview, change.args(false, true));
+    assert!(preview.contains(&"--agent=agy".to_owned()), "{preview:?}");
+    rt.state.show_agent_preview(
+        change.clone(),
+        Ok(r#"{"steps": [
+                {"harnesses": ["agy"], "kind": "skill",
+                 "path": "/home/user/.agents/skills/rex", "change": "created"},
+                {"harnesses": ["agy"], "kind": "hook",
+                 "path": "/home/user/.gemini/config/hooks.json", "change": "created"},
+                {"harnesses": ["agy"], "kind": "hook", "change": "skipped",
+                 "reason": "Antigravity CLI has no UserPromptSubmit hook event"}]}"#
+            .into()),
+    );
+    let ws = rt.state;
+    assert_eq!(
+        ws.panel.as_ref().unwrap().title,
+        "Set up Rex for Antigravity?"
+    );
+    let mut rt = runtime_at(ws, (1280., 900.));
+    let lines = rt
+        .elements()
+        .into_iter()
+        .filter_map(|e| e.text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(
+        element_text(&rt, "agent-step:0").join(" "),
+        "Create skill /home/user/.agents/skills/rex · Antigravity, Codex, OpenCode, Pi, OMP"
+    );
+    assert_eq!(
+        element_text(&rt, "agent-step:1").join(" "),
+        "Create hook /home/user/.gemini/config/hooks.json · Antigravity"
+    );
+    assert!(!lines.contains("no UserPromptSubmit hook event"), "{lines}");
+    click(&mut rt, "agents-apply");
+    assert_eq!(
+        rt.state.integrations.ran.last().unwrap(),
+        &change.args(false, false)
+    );
+}
+
+#[test]
+fn removing_antigravity_labels_legacy_copies_alone_and_says_no_shared_skill_changes() {
+    use super::integrations::AgentChange;
+    let home = omp_home("remove-antigravity");
+    let mut rt = integrations_open(Ok(SKILL_STATUS.into()), omp_at(&home));
+    let change = AgentChange::Remove {
+        agents: vec!["agy".into()],
+    };
+    rt.state.show_agent_preview(
+        change,
+        Ok(r#"{
+            "dry_run": true,
+            "action": "remove",
+            "scope": "user",
+            "steps": [
+                {"harnesses": ["agy"], "kind": "skill",
+                 "path": "/home/user/.agents/skills/rex", "change": "absent"},
+                {"harnesses": ["agy"], "kind": "skill",
+                 "path": "/home/user/.gemini/config/skills/rex", "change": "removed"},
+                {"harnesses": ["agy"], "kind": "skill",
+                 "path": "/home/user/.gemini/antigravity-cli/skills/rex", "change": "absent"},
+                {"harnesses": ["agy"], "kind": "hook",
+                 "path": "/home/user/.gemini/config/hooks.json", "change": "absent"},
+                {"harnesses": ["agy"], "kind": "hook", "change": "skipped",
+                 "reason": "Antigravity CLI has no UserPromptSubmit hook event"}]}"#
+            .into()),
+    );
+    let ws = rt.state;
+    assert_eq!(
+        ws.panel.as_ref().unwrap().title,
+        "Remove Rex from Antigravity?"
+    );
+    let rt = runtime_at(ws, (1280., 900.));
+    let lines = rt
+        .elements()
+        .into_iter()
+        .filter_map(|e| e.text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(
+        element_text(&rt, "agent-step:0").join(" "),
+        "Remove skill /home/user/.gemini/config/skills/rex · Antigravity"
+    );
+    assert!(element_text(&rt, "agent-step:1").is_empty());
+    assert!(!lines.contains("shared skill changes"), "{lines}");
+}
+
+#[test]
+fn an_older_rex_without_agy_still_lists_the_other_agents() {
+    use super::integrations::{AgentStatus, setup_all};
+    let mut status: serde_json::Value = serde_json::from_str(SKILL_STATUS).unwrap();
+    status["harnesses"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|h| h["id"] != "agy");
+    let home = omp_home("older-rex");
+    let rt = integrations_open(Ok(status.to_string()), omp_at(&home));
+    assert!(element_text(&rt, "agent:agy").is_empty());
+    for (id, row) in [
+        ("claude", "Claude Code | Not installed | Install…"),
+        ("codex", "Codex | Not installed | Install…"),
+        ("opencode", "OpenCode | Not installed | Install…"),
+        ("pi", "Pi | Not installed | Install…"),
+        ("omp", "OMP | Not installed | Install…"),
+    ] {
+        assert_eq!(
+            element_text(&rt, &format!("agent:{id}")).join(" | "),
+            row,
+            "{id}"
+        );
+    }
+    let texts = rt
+        .elements()
+        .into_iter()
+        .filter_map(|e| e.text)
+        .collect::<Vec<_>>();
+    assert!(
+        !texts.iter().any(|t| t.contains("Antigravity")),
+        "{texts:?}"
+    );
+    let AgentStatus::Ready(harnesses) = &rt.state.integrations.status else {
+        panic!("status not read");
+    };
+    let change = setup_all(harnesses).unwrap();
+    let args = change.args(false, true);
+    let named: Vec<_> = args
+        .iter()
+        .filter(|a| a.starts_with("--agent="))
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        named,
+        [
+            "--agent=claude",
+            "--agent=codex",
+            "--agent=opencode",
+            "--agent=pi"
+        ],
+        "{args:?}"
+    );
+}
+
+#[test]
+#[ignore = "run individually with REX_TEST_SNAP_DIR"]
+fn integrations_settings_draw() {
+    use pane_verb_tests::{Camera, studio};
+    let _families = rune::text::with_families("Inter", "IBM Plex Mono");
+    let mut camera = Camera::new().expect("REX_TEST_SNAP_DIR");
+    let home = omp_home("draw");
+    let size = if std::env::var_os("REX_380_MINIMUM").is_some() {
+        (640., 480.)
+    } else {
+        (1024., 700.)
+    };
+    let suffix = if size.0 == 640. {
+        "minimum"
+    } else {
+        "standard"
+    };
+    let mut ws = workspace();
+    ws.integrations.omp = omp_at(&home);
+    ws.perform(Intent::Settings, &mut rune::Tx::default());
+    ws.open_section(super::panel::SettingsSection::Integrations);
+    ws.apply_agent_status(Ok(SKILL_STATUS.into()));
+    let mut rt = studio(ws, size, Env::new(true, 1.), true);
+    for _ in 0..90 {
+        rt.frame(1. / 60.);
+    }
+    assert_eq!(
+        element_text(&rt, "agent:agy").join(" | "),
+        "Antigravity | Not installed | Install…"
+    );
+    camera.snap(&mut rt, &format!("integrations-{suffix}"));
 }
 
 #[test]
@@ -3628,7 +3817,7 @@ fn removing_omp_previews_that_pi_loses_the_skill_too() {
         .join("\n");
     assert!(
         element_text(&rt, "agent-step:0").join(" ")
-            == "Remove skill /home/user/.agents/skills/rex · Codex, OpenCode, Pi, OMP",
+            == "Remove skill /home/user/.agents/skills/rex · Codex, OpenCode, Pi, Antigravity, OMP",
         "{lines}"
     );
     assert!(

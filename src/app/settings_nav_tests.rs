@@ -213,6 +213,23 @@ fn the_sidebar_lists_the_sections_in_groups_behind_their_tiles() {
 }
 
 #[test]
+fn antigravity_and_agy_find_integrations() {
+    let mut rt = settings(1, (1024., 700.));
+    for query in ["antigravity", "agy"] {
+        rt.update(|s, _| {
+            s.settings_nav.search = rune::TextEdit::new(query);
+            s.settings_search_changed();
+        });
+        assert!(
+            hits(&rt).contains(&("Integrations".to_owned(), String::new())),
+            "{query}: {:?}",
+            hits(&rt)
+        );
+    }
+    std::fs::remove_file(&rt.state.settings_path).ok();
+}
+
+#[test]
 fn typing_working_lists_the_opt_in_row_and_sidebar_finds_it() {
     let mut rt = settings(1, (1440., 1000.));
     click(&mut rt, "settings-search");

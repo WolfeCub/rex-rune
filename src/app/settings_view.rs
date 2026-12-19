@@ -214,6 +214,9 @@ fn appearance(s: &Workspace, percent: i32) -> El {
                 "Available when Background opacity is below 100%.",
             );
         }
+        if super::platform::chrome::blur::BLUR_WINDOW {
+            rows.extend(background_blur(s, opaque));
+        }
     }
     let dirs = rex_rune::platform::dirs::themes_dir_for(&s.settings_path);
     let folder = super::downloads::tilde_in(&dirs, Some(&rex_rune::platform::dirs::home()));
@@ -234,6 +237,36 @@ fn appearance(s: &Workspace, percent: i32) -> El {
                 .selectable(true),
         );
     section("Appearance", [card(rows), note])
+}
+
+/// Background blur (#456), after Background opacity for coloured cells: a switch where the
+/// desktop blurs on request, the same switch dimmed with the reason everywhere else. The
+/// saved value is never changed by the desktop's state, so one file serves two sessions.
+fn background_blur(s: &Workspace, opaque: bool) -> Option<El> {
+    const LABEL: &str = "Background blur";
+    if opaque {
+        super::settings_nav::index_row(LABEL, "Available when Background opacity is below 100%.");
+        return None;
+    }
+    let state = s.blur_state();
+    let sentence = state.sentence();
+    let available = state == super::platform::chrome::blur::Blur::OnOff;
+    let switch = Switch::new(s.background_blur_on())
+        .flat()
+        .label(LABEL)
+        .hide_label()
+        .disabled(!available)
+        .on_toggle_tx(|s: &mut Workspace, tx: &mut Tx| s.toggle_background_blur(tx))
+        .build(palette().kit())
+        .append_control_description(sentence)
+        .key("background-blur");
+    // The kit dims a disabled switch and takes it out of the Tab order.
+    let switch = if available {
+        switch
+    } else {
+        switch.help(sentence.to_owned())
+    };
+    Some(setting(LABEL, sentence, switch))
 }
 
 fn interface(s: &Workspace) -> El {

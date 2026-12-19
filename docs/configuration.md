@@ -93,7 +93,8 @@ Preferences are stored as JSON in `$XDG_CONFIG_HOME/rex-rune/workspace.json`
   `"snappy"`, `"natural"` or `"off"`, omitted at the default `"snappy"`), the
   background opacity (`interface.background_opacity`, 0.0 to 1.0, omitted at the
   default 1.0, and `interface.background_opacity_cells`, written as `true` only
-  when on; see below), the corner notices appear in (`notice_position`),
+  when on; see below), background blur (`interface.background_blur`, a whole
+  percentage from 0 to 200, omitted at the default 0; see below), the corner notices appear in (`notice_position`),
   and the prompt cool-down (`prompt_cancel_cooldown`, on by default and omitted
   when on). Set it to `false` or turn off **Prompt cool-down** in Settings →
   Interface → Prompts to skip the 10-second per-host wait after cancelling a
@@ -125,7 +126,7 @@ these pages:
   beside an available Tailscale HTTPS address; [scope and
   evidence](parity-2026-11/M3.3-server-settings.md).
 - **Interface**: chrome theme, zoom, rounded window corners, background
-  opacity, app icon, toolbar visibility, pane density, pane headers, active-pane outline, header fading, animation style, sidebar, tab position, tab icon
+  opacity, background blur, app icon, toolbar visibility, pane density, pane headers, active-pane outline, header fading, animation style, sidebar, tab position, tab icon
   count, tab fill, close confirmation, download folder and notice corner.
 - **Terminal**: font picker, style, size, Advanced font settings and ordered
   fallbacks, pane padding, theme, cursor, selection, sequence hints, each host's
@@ -322,6 +323,29 @@ compositing manager, or with a driver that offers no transparent surface, the
 background is drawn opaque and the saved value is kept. Nothing about it is
 sent to the server, and the terminal theme this client declares is unchanged.
 `--background-opacity` overrides the saved value for one launch.
+
+On Linux, **Background blur** (after **Background opacity for coloured cells**,
+shown while Background opacity is below 100%) asks the desktop to blur what is
+behind the window, so text in a window underneath does not show through sharply.
+Wayland's blur protocols (`ext-background-effect-v1` and KDE's `org_kde_kwin_blur`)
+carry the window's shape and nothing else, so on Linux the setting is a switch and
+the desktop sets the strength. Turning it on saves
+`interface.background_blur: 100`; turning it off removes the key. The value is a
+percentage from 0 to 200, the range of the official Rex client for macOS, and any
+value above 0 reads as on; a hand-edited 150 is kept until you use the switch.
+Where the desktop offers no blur the switch is dimmed with the reason, the saved
+value is kept and the background stays see-through. While the setting is off Rex
+asks for nothing, so a desktop that blurs translucent windows by its own rules
+keeps doing so. Blur follows the window's rounded corners. Nothing about it is
+sent to the server. `RUNE_SYSTEM_MATERIAL=off` in the environment also stops the
+request.
+
+| Desktop | What happens |
+| --- | --- |
+| KDE Plasma (Wayland) | Blurs on request. Strength and noise are KDE's: System Settings → Desktop Effects → Blur. If that effect is off, the switch is dimmed. Checked on KWin 6.8.4. |
+| Hyprland 0.56 and later | Blurs on request with `decoration.blur` from your Hyprland config. Hyprland also blurs translucent windows that ask for nothing, so with the setting off Rex is still blurred unless a rule says otherwise: `hl.window_rule({ match = { class = "^dev\\.shuv\\.rex-rune$" }, no_blur = true })`. That rule also stops the blur Rex asks for. With `decoration.blur.enabled` off nothing is blurred, though the switch stays available. Hyprland marks every window tiled, so Rex's window is square there. Checked on Hyprland 0.57.2. |
+| labwc, sway, X11 | No blur protocol: the switch is dimmed. Checked on labwc 0.20.3. |
+| GNOME 51 and later, niri 26.04 and later, COSMIC 1.11 and later | Offer the protocol, so the switch should work. Not checked yet. |
 
 **Window buttons** on Linux follow the desktop's button layout; there is no setting
 in Rex. The toolbar ends in Close alone by default. Where the desktop's Settings

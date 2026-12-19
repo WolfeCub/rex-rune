@@ -177,6 +177,11 @@ pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
         && !cx.tiled_edges().is_some_and(|edges| edges.any());
     // Below 1 only where the desktop can show what is behind the window.
     let opacity = s.background_opacity();
+    // Read every frame, so Rune rebuilds the view when the compositor grants or revokes it.
+    let offered = platform::chrome::blur::BLUR_WINDOW
+        && cx.window_backdrop_supported(rune::WindowBackdrop::Blur);
+    s.blur_offered.set(offered);
+    let blur = s.blurs_window(offered);
     let mut root = el()
         .key("root")
         .absolute(0., 0.)
@@ -311,7 +316,13 @@ pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
         .on_window_focus(|s: &mut Workspace, focused, _| s.window_focus(focused))
         .w_full()
         .h_full()
-        .fill(rgb(ground()).alpha(opacity))
+        // Under a material a fully transparent fill would draw Rune's neutral tint in any
+        // frame where the desktop's blur is not active, so it keeps the faintest alpha.
+        .fill(rgb(ground()).alpha(if blur {
+            opacity.max(1. / 255.)
+        } else {
+            opacity
+        }))
         .on_layout(move |s: &mut Workspace, r| {
             s.window_resized([r[2], r[3]], maximized, full_screen)
         })
@@ -334,6 +345,15 @@ pub(crate) fn view(s: &Workspace, cx: &mut Cx<Workspace>) -> El {
         window = window
             .continuous_corners()
             .clip_rounded(platform::chrome::WINDOW_RADIUS);
+    }
+    if blur {
+        // Background blur (#456): the translucent ground is Rune's signal to ask the desktop
+        // to blur what is behind this rect, and is drawn unchanged as the tint. Rune takes
+        // the region's corners from the element's own radius, not from its clip.
+        window = window.system_material(rune::SystemMaterial::Popover);
+        if rounded {
+            window = window.radius(platform::chrome::WINDOW_RADIUS);
+        }
     }
     let hover =
         s.settings.interface.toolbar == rex_rune::settings::interface::ToolbarBehavior::OnHover;

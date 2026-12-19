@@ -211,6 +211,10 @@ pub struct Workspace {
     /// (`platform::chrome::composited`), as last asked. Only Rounded window corners and
     /// Background opacity read it.
     pub window_composited: bool,
+    /// Whether Rune can ask this desktop for blur behind the window
+    /// (`Cx::window_backdrop_supported`), as `view` last read it. Rune rebuilds the view when
+    /// the compositor grants or revokes it.
+    pub blur_offered: std::cell::Cell<bool>,
     /// The blink of the cursor that has the keyboard, steady unless Blink speed is set.
     pub cursor_blink: super::cursor_blink::CursorBlink,
     /// The Blink cycle field on the Terminal page, shown under Custom.
@@ -550,6 +554,7 @@ impl Workspace {
             window_state: Default::default(),
             undo_until: HashMap::new(),
             window_composited: true,
+            blur_offered: Default::default(),
             cursor_blink: Default::default(),
             blink_cycle_input: Default::default(),
             #[cfg(test)]
@@ -1993,6 +1998,42 @@ impl Workspace {
         } else {
             1.
         }
+    }
+
+    /// What the desktop does with Background blur (#456), for Settings.
+    pub fn blur_state(&self) -> super::platform::chrome::blur::Blur {
+        super::platform::chrome::blur::state(super::platform::chrome::blur::Facts {
+            asked: self.blur_offered.get(),
+            composited: self.window_composited,
+        })
+    }
+
+    /// Whether Background blur is on in the settings: any saved percentage above 0.
+    pub fn background_blur_on(&self) -> bool {
+        self.settings.interface.background_blur > 0
+    }
+
+    /// Whether the window asks the desktop to blur what is behind it: the setting is on, the
+    /// background is drawn translucent, and the desktop can be asked. Everywhere else the
+    /// window sends no blur request at all.
+    pub fn blurs_window(&self, offered: bool) -> bool {
+        super::platform::chrome::blur::BLUR_WINDOW
+            && offered
+            && self.background_blur_on()
+            && self.background_opacity() < 1.
+    }
+
+    /// Turns Background blur on (100%) or off (0, left out of the file) and saves it. A
+    /// hand-edited strength such as 150 reads as on and is kept until this is used.
+    pub fn toggle_background_blur(&mut self, tx: &mut Tx) {
+        let blur = &mut self.settings.interface.background_blur;
+        *blur = if *blur > 0 {
+            0
+        } else {
+            rex_rune::settings::interface::BACKGROUND_BLUR_ON
+        };
+        self.save();
+        tx.instant();
     }
 
     /// Steps Background opacity (`step` -1 or 1) to the next multiple of 5% below or above

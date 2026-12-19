@@ -1,8 +1,10 @@
 # Background blur for translucent windows (#456): implementation plan
 
-Status: **plan only. Nothing here is built.** Written 2026-12-18 for
-[issue #456](https://github.com/shuv1337/rex-rune/issues/456) against `51b16e1a` with Rune pinned at
-`b6370e54`. Versions and support claims were read that day; each has its source beside it.
+Status: **PR 1 is built** (Wayland switch, Settings row, headless tests, `scripts/background-blur-private.py`;
+see "Stage 0 results" below). PR 2 (named desktops), stage 3 (X11) and macOS are not built. Written
+2026-12-18 for [issue #456](https://github.com/shuv1337/rex-rune/issues/456) against `51b16e1a` with Rune
+pinned at `b6370e54`; PR 1 built on `d8d9fdb0` with Rune still at `b6370e54` and `Cargo.lock` unchanged.
+Versions and support claims were read that day; each has its source beside it.
 
 ## Summary
 
@@ -319,6 +321,50 @@ What we will not do:
 - Offer strength, xray, saturation or noise controls on Linux while no protocol carries them.
 - Drive GNOME extensions such as Blur my Shell.
 - Send anything to a Rex server, or change the declared terminal theme.
+
+## Stage 0 results (2026-12-19)
+
+Run on shuvdev with private compositors only (own HOME, XDG and runtime folders, scrubbed
+environment), with a throwaway build that put the material on the window element.
+
+- **Rune's toplevel path works; no vendor/rune patch.** With `WAYLAND_DEBUG=client`, the client
+  sends one `ext_background_effect_manager_v1.get_background_effect` and a `set_blur_region` for
+  the toplevel on Hyprland 0.57.2 and KWin 6.8.4, and a new region after each resize, none on idle
+  frames. `Cx::window_backdrop_supported` reads false for the first frames and true once the
+  protocol is bound. KWin 6.8.4 advertised `ext_background_effect_manager_v1` only, with
+  capability 1. With the setting off, zero blur requests on both.
+- **`HYPRLAND_HEADLESS_ONLY` does not exist in Hyprland 0.57.2.** Started that way, Hyprland
+  still tries its DRM backend, which opened a logind seat for the spike's own session and
+  enumerated input devices before aborting (the owner's session was unaffected). The working
+  route is Hyprland nested in a private headless labwc (`WLR_RENDERER=gles2`, for a render node)
+  with `LIBSEAT_BACKEND` naming no backend, so the DRM backend fails before opening anything.
+  Its IPC socket needs a runtime path under about 27 bytes, so the script works without IPC.
+- **Hyprland marks every toplevel tiled on all four edges** (`XDGShell.cpp`), so Rex's window is
+  square on Hyprland whatever Rounded window corners says, and its region is one rectangle.
+  Rounded regions are checked on KWin, where a floating window is not tiled.
+- **Hyprland blurs see-through windows with or without the request** while `decoration.blur` is
+  on (`CWindow::shouldBlur`), so pixels cannot tell Rex's setting on from off there; the protocol
+  can. With `decoration.blur.enabled` off the request is still sent and nothing is blurred. The
+  `no_blur` window rule stops both (checked: stripes stay sharp with the rule and the setting
+  off).
+- **Pixels: possible on both.** `grim` works on nested Hyprland. KWin's ScreenShot2 D-Bus
+  interface works on a private `kwin_wayland --virtual` when a private desktop file names the
+  capturing interpreter (`X-KDE-DBUS-Restricted-Interfaces`), on a private bus with no service
+  directories (`dbus-run-session` activated gvfsd and the document portal on the first try,
+  which then outlived the run). Over black and white stripes seen through a 50% ground, the
+  stripes vary by about 1 level of grey blurred and 48 unblurred.
+- **Region risk 1 (radius with `clip_rounded`):** no change. Rex's pixels at the rounded edge are
+  identical with and without `.radius` and the material, live on KWin and in the CPU painter
+  (`blur_tests.rs`). No dedicated child needed.
+- **Region risk 2 (circular spans against the continuous curve):** the spans lie inside Rex's
+  curve, not outside it: at the top-left corner Rex's antialiased edge starts at x = 8 on the
+  first row and the region at x = 12, so no blur shows outside the window and up to 4 px of
+  antialiased edge stays unblurred. Without `.radius` the square region's blur shows grey outside
+  the curve (corner pixel 108 against the backdrop's 36), so the radius is needed and kept. No
+  larger radius requested.
+- **Region risk 3 (`SrcAtop` children under a material parent):** no change in the CPU painter;
+  every pixel of a translucent window with panes, toolbar and sidebar is identical with and
+  without the material at 50% and 85%, and within 1/255 at 0% (the tint guard).
 
 ## Owner decisions (2026-12-18)
 

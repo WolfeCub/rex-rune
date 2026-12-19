@@ -1,5 +1,6 @@
 //! Whose frame the window has.
 
+pub mod blur;
 pub mod buttons;
 
 /// Whether Rex draws the window's frame itself: no system title bar, and its own window

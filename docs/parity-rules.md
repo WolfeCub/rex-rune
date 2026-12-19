@@ -108,6 +108,15 @@ to one needs the owner's decision, not a feature request.
 | K12 | Links open on Ctrl+click, never on a plain click, and the tooltip shows the real target. | Selection, and misleading link text. | Windows uses Ctrl+click too. | Firm |
 | K13 | The README documents only what is implemented and checked. No illustrative state is shown as real. | Trust in what the project says. | Not applicable. | Firm |
 
+## Recorded departures
+
+Where Rex Rune offers a capability in a different shape from the official clients,
+the difference and its reason are written here.
+
+| Capability | Official clients | Rex Rune today | Reason | Status |
+| --- | --- | --- | --- | --- |
+| Background blur | Mac: **Background blur** with a slider from 0% to 200% (as described in [#456](https://github.com/shuv1337/rex-rune/issues/456)). | On Linux, a **Background blur** switch beside Background opacity on Wayland desktops that offer blur (KDE Plasma, Hyprland 0.56 and later; GNOME 51, niri and COSMIC offer the same protocol). On writes 100 to `interface.background_blur`, which keeps the official 0 to 200 range. Dimmed with the reason elsewhere. | Wayland's blur protocols carry a region and no strength, so the desktop sets how strong the blur is; a 0 to 200% slider would offer 199 values that do the same. | Built as on or off on Linux ([#456](https://github.com/shuv1337/rex-rune/issues/456)). Strength: Not built yet (no Linux protocol carries it; macOS and X11 are deferred) |
+
 ## Where the official column comes from
 
 - Superlogical's public [Rex changelog](https://www.superlogical.com/rex/changelog),

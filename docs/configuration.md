@@ -437,18 +437,19 @@ and buttons instead, so the glyph never pushes Close out of its pane or Retry ov
 the buttons. Header rows are 26 pt on workspace tiles and 28 pt on single-server
 and floating panes. Showing or hiding the icon leaves the grid unchanged. See [checks and captures](parity-2026-11/pane-header-icon.md).
 
-In Interface settings, **Tab position → Sidebar** lists each session's tabs under
+In Interface → Sidebar and tabs, **Tab position → Sidebar** lists each session's tabs under
 it in the sidebar, with their program icon, label and activity word, and takes the
-tab strip out of the toolbar while the sidebar is open; closing the sidebar brings
-the strip back without changing the setting. Choosing Sidebar opens the sidebar.
-Clicking a tab selects its session and window, and Commands and the keyboard
+tab strip out of the toolbar while the sidebar is open unless **Keep tabs in toolbar**
+(`interface.keep_tabs_in_toolbar`, off by default and omitted when `false`) is turned on;
+closing the sidebar always brings the strip back without changing the setting. Choosing
+Sidebar opens the sidebar. Clicking a tab selects its session and window, and Commands and the keyboard
 shortcuts then act on it as usual. To list the tabs of sessions this client hasn't
 attached, it reads their layouts with read-only `session.view` requests, one at a
 time, for expanded hosts while the sidebar shows tabs; it never attaches them or
 opens their terminals, and a failed read is retried after 1, 5 and then every 30
 seconds. **Top** keeps tabs in the toolbar.
 
-**Tab position → By state** opens the sidebar and groups tabs across connected
+**Tab position → By state** opens the sidebar in **All Tabs** (`interface.sidebar_activity: false`) and groups tabs across connected
 machines. Each tab appears once, even with several panes. Look under **Needs you**
 for questions, errors or a bell you missed. **Idle**, **Running**, **Paused** and
 **Done** follow. The newest known state comes first in each group. Running shows
@@ -456,9 +457,11 @@ three rows plus the current tab if it falls outside those three. **Show all** la
 for this window. A brief gap between jobs keeps a tab in Running for two seconds.
 Muting a tab or switching off Activity in tabs puts it in Idle without its report.
 
+Click the eye button beside **+** (`Show Activity` / `Show All Tabs`, or `client.sidebar.activity.toggle` / **Show activity in sidebar** in Commands) to switch **By state** between **All Tabs** and **Activity** (`interface.sidebar_activity`, omitted when `false`). **Activity** reuses cached tab and status data with no extra polling, showing one row per reporting pane grouped by **Priority** (`Needs you`, `Error`, `Done`, `Working`, `Idle`; default) or **Session** (`interface.activity_grouping`, omitted when `priority`). Both **All Tabs** and **Activity** end their filter menu with **Show Idle Tabs** (`interface.hide_idle_tabs` and `interface.hide_idle_activity`, each remembered independently and omitted when `false`). Press Space in the filter menu to toggle **Show Idle Tabs** without closing the menu. Clicking an **Activity** row selects its tab and focuses that exact split, pausing keyboard input and keyboard paste until the server confirms focus on the split.
+
 The host filter applies to the list and to **Machines** below it. The current
-machine always stays visible. **Find a terminal** searches all connected machines,
-including hidden ones. It matches a tab's name, machine or displayed message,
+machine always stays visible. **Find a terminal** searches all connected machines
+and all tabs, including idle tabs hidden by **Show Idle Tabs** and quiet shells omitted from **Activity**. It matches a tab's name, machine or displayed message,
 never the terminal's contents. The list fills in as the usual activity sweep
 reads layouts. A tab without a chosen name or cached title keeps its session
 name and tab number. When available, the focused pane's chosen label or the
@@ -466,8 +469,7 @@ app reporting the visible activity comes first, as in **DB checks · Atlas tab 4
 Finding these names takes no extra requests.
 
 Closing the sidebar brings back the toolbar tabs and session search. Commands
-offers **List tabs by state** and **List tabs by session** to switch between the
-two sidebar layouts. By state saves `vertical_tabs: true` and `tabs_by_state: true`,
+offers **List tabs by state**, **List tabs by session** and **Show activity in sidebar** / **Show all tabs in sidebar**. By state saves `vertical_tabs: true` and `tabs_by_state: true`,
 so older clients show Sidebar. The second key is absent for Top and Sidebar.
 See [behavior and checks](parity-2026-11/terminals-by-state.md).
 
@@ -735,8 +737,8 @@ Opening the list does not mark tabs seen; muted tabs are omitted.
 
 An age such as `4m` measures a state this client watched begin. **`reported 4m`**
 means the baseline report arrived four minutes ago, not that the state began
-then. The state may be older. Unknown ages are omitted; only the open list
-refreshes its elapsed labels, and those ages pause while the computer sleeps.
+then. The state may be older. Unknown ages are omitted; only visible activity views
+refresh their elapsed labels, and those ages pause while the computer sleeps.
 See [elapsed-time meaning](parity-2026-11/M3.2-elapsed-time.md).
 
 The chip counts known, unmuted, out-of-sight tabs that need you or have errors.

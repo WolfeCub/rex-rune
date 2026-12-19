@@ -54,6 +54,15 @@ drags. Tab numbers and relative moves still refer to the session's own order.
 Known limit: if opening a tab reorders the rail between clicks, a double-click
 may not start rename.
 
+## Activity filters and Keep tabs in toolbar (#457)
+
+Based on [Peter Olofsson's sidebar filters](https://github.com/shuv1337/rex-rune/issues/457):
+
+- **All Tabs / Activity eye toggle** (`sidebar-activity-eye`, `client.sidebar.activity.toggle`, `interface.sidebar_activity`): switches **By state** between **All Tabs** and **Activity** without changing `TabPosition::Top` or `TabPosition::Sidebar`.
+- **Activity rows**: one 44 pt row per reporting pane from cached `HostModel.activity` (zero extra polling or background requests), grouped by **Priority** (`Needs you`, `Error`, `Done`, `Working`, `Idle`; default) or **Session** (`interface.activity_grouping`), with per-pane unread `Done` tracking (`Done` in `ACCENT` until that split is visited, no status dots). Clicking a row focuses that exact split (`HostCommand::FocusActivityPane`), holding keyboard input, IME, clipboard paste and implicit-pane actions until the worker confirms `session.focus_block` and a fresh view.
+- **Show Idle Tabs** (`interface.hide_idle_tabs` in **All Tabs**, `interface.hide_idle_activity` in **Activity**): remembered independently per view, toggleable in place with Space, while **Find a terminal** (`Ctrl K`) continues to search all tabs across all connected machines.
+- **Keep tabs in toolbar** (`interface.keep_tabs_in_toolbar`, Settings -> Interface -> Sidebar and tabs, default off): keeps the current session's horizontal toolbar tab track visible while `TabPosition` is `Sidebar` or `ByState`.
+
 ## Checks
 
 - `terminals_tests` exercises classification, folded counts, cached names,

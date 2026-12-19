@@ -43,6 +43,7 @@ pub struct HostState {
     pub id: HostId,
     pub connection: HostConnection,
     pub model: HostModel,
+    pub(super) pane_results: super::activity_sidebar::Results,
     pub worker_selected: Option<String>,
     /// The sessions this host's worker was last told to load views of.
     pub prefetch: HashSet<String>,
@@ -265,12 +266,13 @@ pub struct Workspace {
     pub opened_links: Vec<String>,
     #[cfg(test)]
     pub(super) url_opener_result: Option<fn() -> Result<(), super::platform::open::LaunchUrlError>>,
-    /// (active tab and its place, pane width, sidebar open, chips in the bar, what the window
+    /// (active tab positions, pane width, sidebar open, chips in the bar, what the window
     /// buttons take of the bar's two ends) when the active tab was last revealed.
-    pub last_tab: (Option<(String, usize)>, i32, bool, u8, [i32; 2]),
+    pub last_tab: (super::tabs::TabPlaces, i32, bool, u8, [i32; 2]),
     pub reveal_tab_again: bool,
     pub tab_strip: TabStrip,
     pub sidebar_fx: ScrollFx,
+    pub(super) followed_activity: Option<(String, [usize; 3], bool)>,
     pub switcher_fx: ScrollFx,
     /// The Settings page's scroll thumb.
     pub settings_fx: ScrollFx,
@@ -579,10 +581,11 @@ impl Workspace {
             opened_links: Vec::new(),
             #[cfg(test)]
             url_opener_result: None,
-            last_tab: (None, 0, false, 0, [0; 2]),
+            last_tab: ([None, None], 0, false, 0, [0; 2]),
             reveal_tab_again: false,
             tab_strip: TabStrip::default(),
             sidebar_fx: ScrollFx::default(),
+            followed_activity: None,
             switcher_fx: ScrollFx::default(),
             settings_fx: ScrollFx::default(),
             shortcut_filter: TextEdit::new(""),
@@ -760,6 +763,7 @@ impl Workspace {
             id,
             connection,
             worker_selected: model.selected.clone(),
+            pane_results: Default::default(),
             model,
             prefetch: HashSet::new(),
             keymap_notices: HashSet::new(),
@@ -1065,6 +1069,8 @@ impl Workspace {
             if self.terminals.get(&key).is_none_or(|term| {
                 !std::sync::Arc::ptr_eq(&term.connection.model, &connection.model)
             }) {
+                // A restored block may reuse its ID, but never inherits a held key.
+                self.forwarded.retain(|_, held| held.pane != key);
                 let receiver = connection.wake.clone();
                 let handle = self.handle.clone();
                 let wake_key = key.clone();
@@ -1177,6 +1183,7 @@ impl Workspace {
             }
         }
         if !model.connected || model.connection_epoch != self.hosts[index].model.connection_epoch {
+            self.forwarded.retain(|_, held| held.pane.0 != id);
             self.hosts[index].session_close_checks.clear();
             if self.slots.in_workspace() {
                 self.claimed.retain(|(host, _)| *host != id);
@@ -1187,7 +1194,6 @@ impl Workspace {
             && (old_session != model.selected
                 || self.hosts[index].model.foreground_window != model.foreground_window)
         {
-            self.forwarded.clear();
             self.bindings.sequence.clear();
         }
         if model.connected {
@@ -2222,7 +2228,20 @@ impl Workspace {
         &self.hosts[self.active].model
     }
 
+    pub(super) fn input_waits_for_pane(&mut self) -> bool {
+        if self.navigation.awaiting_pane() {
+            self.inform("Waiting for pane focus. Input was not sent.");
+            return true;
+        }
+        false
+    }
+
     pub fn focused_block(&self) -> Option<String> {
+        // Keyboard, IME and keyboard paste must never address the old split
+        // between a sidebar click and the server's acknowledgement of focus.
+        if self.navigation.awaiting_pane() {
+            return None;
+        }
         self.model().focused().map(str::to_owned)
     }
 
@@ -2507,13 +2526,17 @@ impl Workspace {
         );
     }
 
-    /// Both sidebar positions return tabs to the toolbar when the sidebar closes.
+    /// Whether the open sidebar lists tabs, independent of the toolbar.
     pub fn sidebar_tabs(&self) -> bool {
         self.settings.vertical_tabs && self.sidebar.is_open()
     }
 
     pub fn by_state(&self) -> bool {
         self.sidebar.is_open() && self.settings.tab_position() == TabPosition::ByState
+    }
+
+    pub fn activity_sidebar(&self) -> bool {
+        self.by_state() && self.settings.interface.sidebar_activity
     }
 
     /// Whether the sidebar lists saved host `index` under the current host filter. The active
@@ -2533,11 +2556,13 @@ impl Workspace {
         }
     }
 
-    /// Open the sidebar's host filter list against its button.
+    /// Open the sidebar's host or view filter list against its button.
     pub fn open_host_filter(&mut self, tx: &mut Tx) {
-        self.open_panel(PanelKind::HostFilter, "Filter hosts", &[]);
+        self.open_panel(PanelKind::HostFilter, self.sidebar_filter_title(), &[]);
         let entries = self.entries();
-        let current = entries.iter().position(|entry| entry.current);
+        let current = entries
+            .iter()
+            .position(|entry| entry.enabled && entry.current);
         if let Some(panel) = self.panel.as_mut().filter(|p| p.is_list()) {
             panel.anchor_to = Some("sidebar-host-filter".to_owned());
             if let Some(current) = current {
@@ -2622,6 +2647,24 @@ impl Workspace {
         self.sidebar.toggle();
         self.layout_sidebar();
         self.save();
+    }
+
+    pub fn toggle_sidebar_activity(&mut self, tx: &mut Tx) {
+        self.clear_focus_history_walk();
+        self.cancel_rearrange();
+        if self.activity_sidebar() {
+            self.settings.interface.sidebar_activity = false;
+        } else {
+            self.settings.set_tab_position(TabPosition::ByState);
+            self.settings.interface.sidebar_activity = true;
+            if !self.sidebar.is_open() {
+                self.sidebar.set_open(true);
+                self.layout_sidebar();
+            }
+        }
+        self.reveal_tab_again = true;
+        self.save();
+        tx.instant();
     }
 
     pub fn perform(&mut self, action: Intent, tx: &mut Tx) {
@@ -2754,6 +2797,10 @@ impl Workspace {
             Intent::HostFilterToggle(host) => {
                 self.toggle_host_filter(host);
                 tx.instant();
+            }
+            Intent::SidebarFilter(filter) => {
+                filter.apply(self);
+                self.close_panel(tx);
             }
             Intent::ChooseTheme => {
                 // Read each file once on open. Filtering and repainting just look up colours.
@@ -3179,6 +3226,10 @@ impl Workspace {
 
     /// Ctrl Shift W: closes the focused pane of a split tab, or the tab when it has one pane.
     pub fn close_focused(&mut self, tx: &mut Tx) {
+        // Missing focus during a split change must never mean "close the tab".
+        if self.input_waits_for_pane() {
+            return;
+        }
         let Some(window) = self.model().window() else {
             return;
         };

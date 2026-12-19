@@ -2502,3 +2502,55 @@ async fn a_startup_block_shows_its_tab() {
     assert_eq!(tab_of(&m, S).as_deref(), Some("t2"));
     assert_eq!(m.focused(), Some("block:b"));
 }
+
+#[tokio::test]
+async fn activity_focus_expires_in_the_worker_and_only_confirms_a_fresh_view() {
+    let server = Server::start(Fake::with(vec![(
+        S,
+        vec![tab("t1", &["block:a"]), tab("t2", &["block:b", "block:c"])],
+        "t1",
+    )]))
+    .await;
+    let host = server.spawn(false);
+    until(&host, |m| {
+        m.connected && tab_of(m, S).as_deref() == Some("t1")
+    })
+    .await;
+    let epoch = host.model.lock().unwrap().connection_epoch;
+    let before = revision(&server, S);
+    // The fake acknowledges a request for c but leaves b focused in the view.
+    for (id, block, sent, confirmed) in [
+        (1, "block:b", 0, false), // expired
+        (2, "block:b", 0, false), // reconnected
+        (3, "block:b", 0, false), // wrong window
+        (4, "block:c", 1, false), // stale focus
+        (5, "block:b", 2, true),
+    ] {
+        let now = Instant::now();
+        host.commands
+            .send(HostCommand::FocusActivityPane(PaneFocus {
+                id,
+                epoch: if id == 2 { epoch + 1 } else { epoch },
+                deadline: if id == 1 {
+                    now
+                } else {
+                    now + Duration::from_secs(5)
+                },
+                session: S.into(),
+                window: if id == 3 { "t1" } else { "t2" }.into(),
+                block: block.into(),
+            }))
+            .unwrap();
+        until(&host, |m| {
+            m.pane_focus_result
+                .is_some_and(|(request, _)| request == id)
+        })
+        .await;
+        let result = host.model.lock().unwrap().pane_focus_result;
+        assert_eq!(result, Some((id, confirmed)));
+        assert_eq!(server.with(|f| f.count("session.focus_block")), sent);
+    }
+    let model = host.model.lock().unwrap();
+    assert!(model.views[S].revision > before);
+    assert_eq!(tab_of(&model, S).as_deref(), Some("t2"));
+}

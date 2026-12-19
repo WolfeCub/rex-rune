@@ -19,6 +19,7 @@ pub const FOCUS_HISTORY_REVERSE: &str = "client.focus_history.reverse";
 pub const DOWNLOAD: &str = "pane.download";
 pub const FULL_SCREEN: &str = "client.full_screen.toggle";
 pub const UNDO_CLOSE: &str = "client.undo_close";
+pub const SIDEBAR_ACTIVITY_TOGGLE: &str = "client.sidebar.activity.toggle";
 
 #[derive(Clone, Copy)]
 enum Handler {
@@ -27,6 +28,7 @@ enum Handler {
     Settings,
     Shortcuts,
     Sidebar,
+    SidebarActivity,
     FullScreen,
     Close,
     UndoClose,
@@ -136,6 +138,7 @@ specs! {
     "client.settings" => Settings,
     super::recorder::EDIT => Shortcuts,
     "client.sidebar.toggle" => Sidebar,
+    SIDEBAR_ACTIVITY_TOGGLE => SidebarActivity,
     FULL_SCREEN => FullScreen,
     "client.close" => Close,
     SEARCH => Search,
@@ -296,6 +299,22 @@ pub enum Remote {
 }
 
 impl Spec {
+    // Implicit targets can still refer to the layout before an Activity split click.
+    // Muting an explicitly named window is safe even while focus is changing.
+    fn needs_confirmed_pane(&self, args: &Value) -> bool {
+        use Handler::*;
+        match self.handler {
+            MuteTab => args.get("window_id").is_none(),
+            Compatibility => self.name.starts_with("pane."),
+            PinTab | SendKey | CloseTab | CloseOtherTabs | CloseSession | ClosePane
+            | CloseLayer | StopServer | RenameTab | RenameSession | MoveTab | MoveTabPrevious
+            | MoveTabNext | NewTab | Split | ZoomPane | FocusPane | FocusNextPane
+            | FocusPreviousPane | FloatPane | NewFloatingPane | MinimizeLayer | RestoreLayer
+            | RaiseLayer | ReturnToTiles => true,
+            _ => false,
+        }
+    }
+
     pub fn remote(&self) -> Remote {
         use Handler::*;
         match self.handler {
@@ -400,7 +419,7 @@ impl Spec {
                 Remote::Never("Use rex do session.select on the target host instead.")
             }
             RefreshSessions => Remote::Never("Use rex session ls instead."),
-            CollapseOtherHosts => Remote::Never(
+            CollapseOtherHosts | SidebarActivity => Remote::Never(
                 "Only the person at this computer can change saved interface preferences.",
             ),
             ChooseTheme => {
@@ -525,6 +544,7 @@ impl Spec {
             Handler::Settings => "Settings",
             Handler::Shortcuts => "Change shortcuts",
             Handler::Sidebar => "Toggle sidebar",
+            Handler::SidebarActivity => "Toggle Activity",
             Handler::FullScreen => "Toggle full screen",
             Handler::Close => "Close pane or tab",
             Handler::Search => "Search terminal",
@@ -627,6 +647,7 @@ impl Spec {
             | Handler::PairingOpen
             | Handler::StopServer
             | Handler::Sidebar
+            | Handler::SidebarActivity
             | Handler::FullScreen
             | Handler::ZoomIn
             | Handler::ZoomOut
@@ -895,6 +916,9 @@ pub fn run(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) -> bool {
     if s.in_copy_mode() && spec.blocked_in_copy_mode() {
         return true;
     }
+    if spec.needs_confirmed_pane(args) && s.input_waits_for_pane() {
+        return true;
+    }
     if !matches!(spec.handler, Handler::FocusHistoryReverse) {
         s.clear_focus_history_walk();
     }
@@ -905,6 +929,7 @@ pub fn run(s: &mut Workspace, name: &str, args: &Value, tx: &mut Tx) -> bool {
         Handler::Settings => s.perform(Intent::Settings, tx),
         Handler::Shortcuts => s.open_shortcuts(tx),
         Handler::Sidebar => s.perform(Intent::Sidebar, tx),
+        Handler::SidebarActivity => s.toggle_sidebar_activity(tx),
         Handler::PaneHeaders => s.toggle_pane_headers(),
         Handler::Toolbar => s.toggle_toolbar(),
         Handler::FullScreen => tx.toggle_full_screen(),

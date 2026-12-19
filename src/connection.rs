@@ -872,6 +872,8 @@ pub struct HostModel {
     pub local_tabs: HashMap<String, LocalTab>,
     /// Completion of the latest client navigation request (id, success), not a notice.
     pub navigation_result: Option<(u64, bool)>,
+    /// Independent of tab visits, which may supersede each other during split focus.
+    pub pane_focus_result: Option<(u64, bool)>,
     /// Completion of the latest `focus_history.reverse` request on this connection epoch.
     pub focus_history_result: Option<FocusHistoryResult>,
     /// Completed on-demand read-only session view fetches, drained once by the UI.
@@ -1307,7 +1309,39 @@ pub enum ActionWindow {
     Unresolved,
 }
 
+/// One click on a reporting split, valid only while queued on its original connection.
+pub struct PaneFocus {
+    pub id: u64,
+    pub epoch: u64,
+    pub deadline: Instant,
+    pub session: String,
+    pub window: String,
+    pub block: String,
+}
+
+impl PaneFocus {
+    fn window<'a>(&self, model: &'a HostModel) -> Option<&'a session::Window> {
+        model
+            .window_in(&self.session, Some(&self.window))
+            .filter(|window| {
+                window
+                    .layers
+                    .iter()
+                    .flat_map(|l| &l.blocks)
+                    .any(|b| b.block_id.as_ref() == Some(&self.block))
+            })
+    }
+
+    fn valid(&self, model: &HostModel, now: Instant) -> bool {
+        now < self.deadline
+            && model.connected
+            && model.connection_epoch == self.epoch
+            && self.window(model).is_some()
+    }
+}
+
 pub enum HostCommand {
+    FocusActivityPane(PaneFocus),
     Close {
         kind: HumanClose,
         payload: Value,
@@ -4866,6 +4900,9 @@ async fn run_host(
                         });
                     }
                 }
+                HostCommand::FocusActivityPane(focus) => {
+                    shared.update(|m| m.pane_focus_result = Some((focus.id, false)));
+                }
                 HostCommand::Claim { .. }
                 | HostCommand::PerformReply { .. }
                 | HostCommand::PromptReply { .. }
@@ -5058,11 +5095,11 @@ async fn after_request(
     Ok(())
 }
 
-/// Refresh a cached `TransferWindow` destination before the source so moved blocks stay present
-/// in a cached view across the source's `replace_view`. Uses `session.attach` when already
-/// attached (preserving focus history) and read-only `session.view` otherwise, including when
-/// the destination is an unattached visible workspace slot that `refresh_for_event` would skip.
-async fn refresh_transfer_destination(
+/// Refresh the destination after a tab transfer or explicit split focus. Uses `session.attach`
+/// when already attached (preserving focus history) and read-only `session.view` otherwise,
+/// including when the destination is an unattached visible workspace slot that
+/// `refresh_for_event` would skip.
+async fn refresh_destination(
     control: &mut Client,
     shared: &Shared,
     workers: &mut HashMap<String, PaneWorker>,
@@ -5945,6 +5982,43 @@ async fn handle_command(
                 }
             }
         }
+        HostCommand::FocusActivityPane(focus) => {
+            // Check after any input fence. The UI deadline cannot cancel an RPC on the wire.
+            if !focus.valid(&shared.model.lock().expect("host model"), Instant::now()) {
+                shared.update(|m| m.pane_focus_result = Some((focus.id, false)));
+                return Ok(CommandEffect::None);
+            }
+            if let Err(error) = request(
+                control,
+                "session.focus_block",
+                json!({"session_id": focus.session, "block_id": focus.block}),
+            )
+            .await
+            {
+                if matches!(
+                    error.downcast_ref::<rexrs::Error>(),
+                    Some(rexrs::Error::Api(_))
+                ) {
+                    shared.update(|m| m.pane_focus_result = Some((focus.id, false)));
+                }
+                return Err(error);
+            }
+            // A successful write needs an authoritative view, even for an unattached slot.
+            // If that read fails, reconnect before admitting input on an uncertain layout.
+            refresh_destination(control, shared, workers, state, sweep, &focus.session)
+                .await
+                .map_err(|error| anyhow::anyhow!("Could not confirm pane focus: {error:#}"))?;
+            shared.update(|m| {
+                let confirmed = focus
+                    .window(m)
+                    .is_some_and(|window| window.focused_block_id.as_ref() == Some(&focus.block));
+                if confirmed {
+                    m.choose_tab(&focus.session, &focus.window);
+                    m.notice = None;
+                }
+                m.pane_focus_result = Some((focus.id, confirmed));
+            });
+        }
         HostCommand::Navigate {
             session,
             window,
@@ -6144,7 +6218,7 @@ async fn handle_command(
                         .views
                         .contains_key(&p.to_session_id);
                     if cached {
-                        refresh_transfer_destination(
+                        refresh_destination(
                             control,
                             shared,
                             workers,

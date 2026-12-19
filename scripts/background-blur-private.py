@@ -28,7 +28,8 @@ Nested Hyprland refuses a seat (LIBSEAT_BACKEND names no backend), so it never o
 person's seat or input devices, and draws through labwc's GPU render node. Compositor blur
 needs GL in the compositor, so the hyprland and kwin legs need a GPU or llvmpipe, not hosted
 CI. Rune needs a surface with alpha; see AGENTS.md on VK_DRIVER_FILES. A leg whose desktop is
-not installed is skipped by name. `--only LEG` runs one leg, `--captures DIR` keeps the
+not installed is skipped by name. `--self-test` checks only the log parser, on a
+synthetic trace. `--only LEG` runs one leg, `--captures DIR` keeps the
 screenshots and the client logs. REX_BIN names the client (default
 target/release/rex-rune). Nothing reaches the person's desktop, server or settings: every
 process gets its own HOME, XDG and runtime directories under TMPDIR, and the folder is
@@ -47,6 +48,7 @@ import sys
 import tempfile
 import time
 from PIL import Image
+from private_sockets import exit_on_sigterm
 
 SCRIPTS = Path(__file__).resolve().parent
 _spec = importlib.util.spec_from_file_location("window_corners", SCRIPTS / "window-corners-private.py")
@@ -64,7 +66,66 @@ SHARP, BLURRED = 30, 15
 STRIPES = ("import sys\nrow = ('\\x1b[47m  \\x1b[40m  ' * 100)\n"
            "sys.stdout.write('\\x1b[?25l' + '\\n'.join([row] * 100))\nsys.stdout.flush()\n")
 REQUEST = re.compile(r"-> (ext_background_effect|org_kde_kwin_blur)\S*\.(\w+)\(")
-REGION = re.compile(r"-> wl_region#(\d+)\.add\((-?\d+), (-?\d+), (\d+), (\d+)\)")
+CREATED = re.compile(r"-> wl_compositor#\d+\.create_region\(new id wl_region#(\d+)\)")
+ADDED = re.compile(r"-> wl_region#(\d+)\.add\((-?\d+), (-?\d+), (\d+), (\d+)\)")
+DESTROYED = re.compile(r"-> wl_region#(\d+)\.destroy\(\)")
+SUBMITTED = re.compile(r"-> (?:ext_background_effect_surface_v1|org_kde_kwin_blur)#\d+\.(?:set_blur_region|set_region)"
+                       r"\(wl_region#(\d+)\)")
+
+
+def regions_of(log):
+    """The rectangles of each region handed to `set_blur_region` or KDE's `set_region`, in
+    order, as they were when handed over. A region's id is reused once it is destroyed, so
+    its rectangles start again at `create_region`."""
+    live, out = {}, []
+    for line in log.splitlines():
+        if m := CREATED.search(line):
+            live[m.group(1)] = []
+        elif m := ADDED.search(line):
+            live.setdefault(m.group(1), []).append(tuple(map(int, m.groups()[1:])))
+        elif m := DESTROYED.search(line):
+            live.pop(m.group(1), None)
+        elif m := SUBMITTED.search(line):
+            out.append(list(live.get(m.group(1), [])))
+    return out
+
+
+def asks_once(requests):
+    """One blur object for the window: `ext_background_effect_manager_v1.get_background_effect`
+    or `org_kde_kwin_blur_manager.create`, and not both."""
+    return requests.count("get_background_effect") + requests.count("create") == 1
+
+
+def self_test():
+    """The trace parser on a synthetic log, with no compositor: a region id reused after a
+    resize, and KDE's protocol."""
+    trace = """
+ -> wl_compositor#4.create_region(new id wl_region#9)
+ -> wl_region#9.add(0, 0, 900, 600)
+ -> ext_background_effect_manager_v1#8.get_background_effect(new id ext_background_effect_surface_v1#10, wl_surface#3)
+ -> ext_background_effect_surface_v1#10.set_blur_region(wl_region#9)
+ -> wl_region#9.add(0, 0, 1, 1)
+ -> wl_region#9.destroy()
+ wl_display#1.delete_id(9)
+ -> wl_compositor#4.create_region(new id wl_region#9)
+ -> wl_region#9.add(0, 0, 700, 450)
+ -> ext_background_effect_surface_v1#10.set_blur_region(wl_region#9)
+ -> wl_region#9.destroy()
+"""
+    assert regions_of(trace) == [[(0, 0, 900, 600)], [(0, 0, 700, 450)]], regions_of(trace)
+    assert asks_once([m.group(2) for m in REQUEST.finditer(trace)])
+    kde = """
+ -> org_kde_kwin_blur_manager#7.create(new id org_kde_kwin_blur#11, wl_surface#3)
+ -> wl_compositor#4.create_region(new id wl_region#12)
+ -> wl_region#12.add(0, 0, 900, 600)
+ -> org_kde_kwin_blur#11.set_region(wl_region#12)
+ -> org_kde_kwin_blur#11.commit()
+ -> wl_region#12.destroy()
+"""
+    assert regions_of(kde) == [[(0, 0, 900, 600)]], regions_of(kde)
+    asked = [m.group(2) for m in REQUEST.finditer(kde)]
+    assert asked == ["create", "set_region", "commit"] and asks_once(asked), asked
+    assert not asks_once(["get_background_effect", "create"]) and not asks_once([])
 
 
 def sockets(fixture, skip=()):
@@ -125,14 +186,7 @@ class Run:
         return [m.group(2) for m in REQUEST.finditer(self.log())]
 
     def regions(self):
-        """The rectangles of each region handed to `set_blur_region`, in order."""
-        log, adds, out = self.log(), {}, []
-        for line in log.splitlines():
-            if m := REGION.search(line):
-                adds.setdefault(m.group(1), []).append(tuple(map(int, m.groups()[1:])))
-            elif m := re.search(r"set_blur_region\(wl_region#(\d+)\)", line):
-                out.append(adds.get(m.group(1), []))
-        return out
+        return regions_of(self.log())
 
     def stripes(self):
         """How much the striped backdrop still varies along a line of empty terminal."""
@@ -157,7 +211,7 @@ def judge_off(results, run):
 
 def judge_asked(results, run, rounded):
     asked, regions = run.requests(), run.settled
-    check(results, f"{run.name} asks once", asked.count("get_background_effect") == 1 and regions,
+    check(results, f"{run.name} asks once", asks_once(asked) and bool(regions),
           f"requests {asked[:6]}{'...' if len(asked) > 6 else ''}")
     check(results, f"{run.name} idle", run.idle == 0, f"{run.idle} requests on idle frames")
     if regions:
@@ -351,7 +405,14 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--only", choices=LEGS)
     parser.add_argument("--captures", type=Path)
+    parser.add_argument("--self-test", action="store_true", help="check the trace parser only, with no compositor")
     args = parser.parse_args()
+    self_test()
+    if args.self_test:
+        print("PASS self-test")
+        sys.exit(0)
+    # Before anything is started: SIGTERM then ends the run through its cleanup.
+    exit_on_sigterm()
     if args.captures:
         args.captures.mkdir(parents=True, exist_ok=True)
     assert shutil.which("rex"), "rex required"

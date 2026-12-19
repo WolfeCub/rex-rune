@@ -53,14 +53,13 @@ pub fn state(facts: Facts) -> Blur {
 }
 
 impl Blur {
-    /// The sentence under the setting's label.
+    /// The sentence under the setting's label: one line at 640 pt
+    /// (`blur_tests::the_row_fits_the_smallest_window`).
     pub fn sentence(self) -> &'static str {
         match self {
-            Blur::OnOff => "Blurs what is behind the window. The desktop sets the strength.",
-            Blur::Unavailable(Why::NoBlur) => {
-                "This desktop provides no blur. The background stays see-through."
-            }
-            Blur::Unavailable(Why::NoCompositor) => "This desktop provides no blur.",
+            Blur::OnOff => "The desktop draws the blur and sets its strength.",
+            Blur::Unavailable(Why::NoBlur) => "This desktop has no blur to offer.",
+            Blur::Unavailable(Why::NoCompositor) => "No compositor here, so the window is opaque.",
         }
     }
 }
@@ -98,7 +97,7 @@ mod tests {
         let sentences: std::collections::HashSet<_> = states.iter().map(|s| s.sentence()).collect();
         assert_eq!(sentences.len(), states.len());
         for sentence in sentences {
-            assert!(sentence.len() <= 72, "{sentence:?} is too long for the row");
+            assert!(sentence.len() <= 52, "{sentence:?} is too long for the row");
             assert!(!sentence.contains('\u{2014}'), "{sentence:?}");
         }
     }

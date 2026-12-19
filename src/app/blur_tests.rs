@@ -117,8 +117,9 @@ fn the_window_asks_for_blur_only_when_on_translucent_and_offered() {
         );
         assert_eq!(draw.continuous, rounded);
     }
-    // Maximized or full screen: square, as the window is.
-    for full in [false, true] {
+    // Maximized, full screen or tiled (as Hyprland reports every window): square, as the
+    // window is.
+    for state in ["maximized", "full screen", "tiled"] {
         let (mut rt, _) = window(
             Look {
                 rounded: true,
@@ -126,15 +127,18 @@ fn the_window_asks_for_blur_only_when_on_translucent_and_offered() {
             },
             1.,
         );
-        if full {
-            rt.set_full_screen(true);
-        } else {
-            rt.set_maximized(true);
+        match state {
+            "maximized" => rt.set_maximized(true),
+            "full screen" => rt.set_full_screen(true),
+            _ => rt.set_window_manager_state(
+                rune::WindowManagerState::default().with_tiled_edges(Some(rune::TiledEdges::ALL)),
+            ),
         }
         settle(&mut rt);
         let all = materials(&rt);
-        assert_eq!(all.len(), 1);
-        assert_eq!(all[0].radius, 0., "full screen {full}");
+        assert_eq!(all.len(), 1, "{state}");
+        assert_eq!(all[0].radius, 0., "{state}");
+        assert!(!all[0].continuous, "{state}");
     }
 }
 
@@ -340,33 +344,59 @@ fn the_settings_row_follows_opacity_and_the_desktop_and_saves_locally() {
     assert!(sent.try_iter().next().is_none());
 }
 
+/// The element showing exactly `words`.
+fn text_rect(rt: &Runtime<Workspace>, words: &str) -> [f32; 4] {
+    rt.elements()
+        .into_iter()
+        .find(|e| !e.exiting && e.text.as_deref() == Some(words))
+        .unwrap_or_else(|| panic!("missing {words:?}"))
+        .rect
+}
+
+/// The whole row at 640×480 in the app's interface font: label, one-line helper and switch
+/// inside the window and inside the 48 pt row, in every state the helper can say.
 #[test]
 fn the_row_fits_the_smallest_window() {
+    use crate::app::settings_kit::ROW_WITH_HELPER;
     if !BLUR_WINDOW {
         return;
     }
-    for offered in [true, false] {
-        let size = (640., 480.);
+    let size = (640., 480.);
+    for (offered, composited) in [(true, true), (false, true), (true, false)] {
         let mut ws = workspace();
         ws.settings.interface.background_opacity = 0.85;
         ws.settings.interface.background_blur = 100;
         ws.viewport = [size.0, size.1];
-        let mut rt = Runtime::new(ws, view, size, rune::Env::new(true, 1.0));
+        let mut rt = crate::app::fonts::test_runtime(ws, view, size, rune::Env::new(true, 1.0));
         rt.set_transparent(true);
         rt.set_window_backdrop_supported(WindowBackdrop::Blur, offered);
+        rt.update(|s, _| s.window_composited = composited);
         open_appearance(&mut rt);
         rt.update(|_, tx| tx.scroll_center("background-blur"));
         settle(&mut rt);
-        let [x, y, w, h] = rect(&rt, "background-blur");
-        assert!(w > 0. && h > 0.);
+        let sentence = rt.state.blur_state().sentence();
+        let case = format!("offered {offered}, composited {composited}: {sentence:?}");
+        let label = text_rect(&rt, LABEL);
+        let helper = text_rect(&rt, sentence);
+        let switch = rect(&rt, "background-blur");
+        // One line: a second would make the helper at least twice the label's 13 pt.
+        assert!(helper[3] < 20., "helper wraps ({helper:?}), {case}");
+        let top = label[1].min(switch[1]) - 6.;
+        let bottom = (helper[1] + helper[3]).max(switch[1] + switch[3]) + 6.;
         assert!(
-            x >= 0. && x + w <= size.0 + 1.,
-            "fits across, offered {offered}"
+            bottom - top <= ROW_WITH_HELPER + 0.5,
+            "row is {} pt, {case}",
+            bottom - top
         );
         assert!(
-            y >= 0. && y + h <= size.1 + 1.,
-            "fits down, offered {offered}"
+            helper[0] + helper[2] <= switch[0],
+            "helper runs under the switch, {case}"
         );
+        for [x, y, w, h] in [label, helper, switch] {
+            assert!(w > 0. && h > 0., "{case}");
+            assert!(x >= 0. && x + w <= size.0 + 1., "fits across, {case}");
+            assert!(y >= 0. && y + h <= size.1 + 1., "fits down, {case}");
+        }
     }
 }
 

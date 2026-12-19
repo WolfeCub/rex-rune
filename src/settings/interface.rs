@@ -128,6 +128,11 @@ impl UndoClose {
 /// Default window and terminal background opacity (`1.0` = opaque).
 pub const DEFAULT_BACKGROUND_OPACITY: f32 = 1.0;
 
+/// The largest Background blur percentage, the official macOS client's range.
+pub const MAX_BACKGROUND_BLUR: u16 = 200;
+/// What turning Background blur on writes where the desktop sets the strength.
+pub const BACKGROUND_BLUR_ON: u16 = 100;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct InterfaceConfig {
@@ -158,6 +163,13 @@ pub struct InterfaceConfig {
         deserialize_with = "lenient_bool"
     )]
     pub background_opacity_cells: bool,
+    /// Blur what is behind a translucent window, in whole percent (`0..=200`, default 0 = off).
+    /// On Linux the desktop sets the strength, so any value above 0 means on.
+    #[serde(
+        skip_serializing_if = "is_unblurred",
+        deserialize_with = "deserialize_background_blur"
+    )]
+    pub background_blur: u16,
     /// When closing a tab, pane or session asks first.
     #[serde(skip_serializing_if = "CloseConfirm::is_default")]
     pub close_confirm: CloseConfirm,
@@ -245,6 +257,27 @@ fn deserialize_background_opacity<'de, D: serde::Deserializer<'de>>(d: D) -> Res
         .unwrap_or(DEFAULT_BACKGROUND_OPACITY))
 }
 
+fn is_unblurred(value: &u16) -> bool {
+    *value == 0
+}
+
+fn deserialize_background_blur<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u16, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(value
+        .as_f64()
+        .map_or(0, |v| normalize_background_blur(v.round())))
+}
+
+/// Clamp a Background blur percentage into `0..=MAX_BACKGROUND_BLUR`, reading anything that is
+/// not a finite number as 0 (off).
+pub fn normalize_background_blur(percent: f64) -> u16 {
+    if percent.is_finite() {
+        percent.clamp(0., f64::from(MAX_BACKGROUND_BLUR)) as u16
+    } else {
+        0
+    }
+}
+
 /// Clamp `opacity` into `[0.0, 1.0]`, replacing non-finite values with opaque `1.0`.
 pub fn normalize_background_opacity(opacity: f32) -> f32 {
     if opacity.is_finite() {
@@ -270,6 +303,7 @@ impl Default for InterfaceConfig {
             hide_toolbar_buttons: false,
             background_opacity: DEFAULT_BACKGROUND_OPACITY,
             background_opacity_cells: false,
+            background_blur: 0,
             close_confirm: CloseConfirm::default(),
             undo_close: UndoClose::default(),
             keep_tabs_in_toolbar: false,
@@ -297,6 +331,7 @@ impl InterfaceConfig {
 
     pub(super) fn normalize(&mut self) {
         self.background_opacity = normalize_background_opacity(self.background_opacity);
+        self.background_blur = self.background_blur.min(MAX_BACKGROUND_BLUR);
         self.tab_icon_count = self.tab_icon_count.min(Self::MAX_TAB_ICONS);
         self.pane_padding_vertical = self
             .pane_padding_vertical
@@ -816,6 +851,79 @@ mod tests {
             );
             assert_eq!(loaded.interface.background_opacity_cells, serialized);
         }
+    }
+
+    #[test]
+    fn background_blur_defaults_bounds_invalid_disk_roundtrip_and_merge() {
+        for value in [
+            json!({}),
+            json!({"interface": {}}),
+            json!({"interface": {"background_blur": "on"}}),
+            json!({"interface": {"background_blur": null}}),
+            json!({"interface": {"background_blur": true}}),
+            json!({"interface": {"background_blur": -40}}),
+            json!({"interface": {"background_blur": 0}}),
+        ] {
+            let settings: Settings = serde_json::from_value(value.clone()).unwrap();
+            assert_eq!(settings.interface.background_blur, 0, "{value}");
+        }
+        for (raw, read) in [(1, 1), (100, 100), (150, 150), (200, 200), (250, 200)] {
+            let settings: Settings =
+                serde_json::from_value(json!({"interface": {"background_blur": raw}})).unwrap();
+            assert_eq!(settings.interface.background_blur, read, "{raw}");
+        }
+        let settings: Settings =
+            serde_json::from_value(json!({"interface": {"background_blur": 49.6}})).unwrap();
+        assert_eq!(settings.interface.background_blur, 50);
+        assert!(
+            serde_json::to_value(Settings::default()).unwrap()["interface"]
+                .get("background_blur")
+                .is_none()
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("workspace.json");
+        for (raw, expected) in [
+            (0_u16, None),
+            (100, Some(100)),
+            (150, Some(150)),
+            (900, Some(200)),
+        ] {
+            let mut settings = Settings::default();
+            settings.interface.background_blur = raw;
+            settings.save(&path).unwrap();
+            let disk: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert_eq!(
+                disk["interface"].get("background_blur").is_some(),
+                raw > 0,
+                "raw={raw}"
+            );
+            let loaded = Settings::load(&path).unwrap();
+            assert_eq!(
+                Some(loaded.interface.background_blur).filter(|v| *v > 0),
+                expected,
+                "raw={raw}"
+            );
+        }
+
+        // A merged save from another window keeps it, and turning it off removes the key.
+        Settings::default().save(&path).unwrap();
+        let mut a = Settings::load(&path).unwrap();
+        let mut b = Settings::load(&path).unwrap();
+        a.interface.background_blur = 150;
+        a.save_merged(&path).unwrap();
+        b.interface.tab_numbers = true;
+        b.save_merged(&path).unwrap();
+        let merged = Settings::load(&path).unwrap();
+        assert_eq!(merged.interface.background_blur, 150);
+        assert!(merged.interface.tab_numbers);
+        a.interface.background_blur = 0;
+        a.save_merged(&path).unwrap();
+        let disk: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert!(disk["interface"].get("background_blur").is_none());
+        assert_eq!(disk["interface"]["tab_numbers"], true);
     }
 
     #[test]

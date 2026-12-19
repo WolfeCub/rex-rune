@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 /// Rasterise the current headless `Runtime` frame through Rune's CPU painter and return
 /// straight-RGBA `(r, g, b, a)` (from premultiplied BGRA8) at `(x, y)` in logical points.
-fn render_cpu(rt: &Runtime<Workspace>) -> (Vec<u8>, u32, u32) {
+pub(super) fn render_cpu(rt: &Runtime<Workspace>) -> (Vec<u8>, u32, u32) {
     let (wf, hf) = rt.viewport();
     let (w, h) = (wf.round() as u32, hf.round() as u32);
     let mut bgra = vec![0u8; (w * h * 4) as usize];
@@ -77,12 +77,12 @@ fn opaque_where_unoffered(rt: &Runtime<Workspace>) -> bool {
     true
 }
 
-fn press_key_target(rt: &mut Runtime<Workspace>, key: &str) {
+pub(super) fn press_key_target(rt: &mut Runtime<Workspace>, key: &str) {
     rt.click(key);
     settle(rt);
 }
 
-fn disk_json(ws: &Workspace) -> Value {
+pub(super) fn disk_json(ws: &Workspace) -> Value {
     serde_json::from_slice(&std::fs::read(&ws.settings_path).unwrap()).unwrap()
 }
 
@@ -709,7 +709,7 @@ fn a_slot_header_is_as_translucent_as_its_slot() {
 
 /// Premultiplied RGBA `pixels` over a checkerboard of two known colours, as a compositor would
 /// show the window over a desktop, so a capture shows what a translucent background lets through.
-fn over_backdrop(pixels: &[u8], width: usize) -> Vec<u8> {
+pub(super) fn over_backdrop(pixels: &[u8], width: usize) -> Vec<u8> {
     const SQUARE: usize = 48;
     const LIGHT: [u8; 3] = [0xf2, 0xc1, 0x4e];
     const DARK: [u8; 3] = [0x2e, 0x86, 0xab];

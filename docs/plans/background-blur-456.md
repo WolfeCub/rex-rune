@@ -133,13 +133,13 @@ The mapping:
 
 | Situation | State | Settings says |
 | --- | --- | --- |
-| Wayland, protocol offered, GPU surface | `OnOff` | "Blurs what is behind the window. The desktop sets the strength." |
+| Wayland, protocol offered, GPU surface | `OnOff` | "The desktop draws the blur and sets its strength." |
 | Wayland, no protocol, sway | `DesktopRules(Sway)` | "sway has no blur. SwayFX blurs windows from its own config." |
 | Wayland, no protocol, Wayfire | `DesktopRules(Wayfire)` | "Wayfire's blur plugin decides which windows are blurred." |
 | Wayland, no protocol, Hyprland (before 0.56) | `DesktopRules(Hyprland)` | "Hyprland blurs see-through windows from its own config." |
 | X11 with a compositing manager | `DesktopRules(X11)` | "On X11 the compositing manager decides. See the docs for picom." |
-| Wayland, no protocol, anything else | `Unavailable(NoBlur)` | "This desktop provides no blur. The background stays see-through." |
-| X11, no compositing manager | `Unavailable(NoCompositor)` | "This desktop provides no blur." (opacity is already opaque) |
+| Wayland, no protocol, anything else | `Unavailable(NoBlur)` | "This desktop has no blur to offer." |
+| X11, no compositing manager | `Unavailable(NoCompositor)` | "No compositor here, so the window is opaque." |
 | CPU painter | `Unavailable(SoftwareRendering)` | "Not available with software rendering." |
 
 Exact wording is for review; each line must fit the 48 pt row at 640 pt. PR 1 may ship the generic
